@@ -228,6 +228,20 @@ void AsyncOtaClass::begin(AsyncWebServer *server) {
 			}
 
 			request->setAttribute(OTA_BEGUN, true);
+			request->onDisconnect([request]() {
+				if (
+					request->getAttribute(OTA_BEGUN, false) &&
+					!request->getAttribute(OTA_COMPLETE, false) &&
+					Update.isRunning()
+				) {
+					// A dropped client never reaches the request handler that
+					// normally finalizes or rejects the upload. Release the
+					// global updater so the next valid request is not blocked
+					// until the device happens to reboot.
+					Update.end(false);
+					updateProgress = 0xff;
+				}
+			});
 		} else if (!request->getAttribute(OTA_BEGUN, false)) {
 			sendOTAError(request, 400, "OTA upload was not initialized", false);
 			return;
