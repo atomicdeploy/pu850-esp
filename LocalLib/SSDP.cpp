@@ -3,27 +3,40 @@
 #include "SSDP.h"
 #include "SSDPDevice.cpp"
 
-static void appendXmlEscaped(String &output, const char *value)
-{
-	if (!value) return;
+namespace {
 
-	while (*value) {
+void appendXmlEscaped(String &output, const char *value) {
+	if (value == nullptr) return;
+
+	for (; *value != '\0'; ++value) {
 		switch (*value) {
-			case '&': output += F("&amp;"); break;
-			case '<': output += F("&lt;"); break;
-			case '>': output += F("&gt;"); break;
-			case '"': output += F("&quot;"); break;
-			case '\'': output += F("&apos;"); break;
-			default: output += *value; break;
+			case '&':
+				output += F("&amp;");
+				break;
+			case '<':
+				output += F("&lt;");
+				break;
+			case '>':
+				output += F("&gt;");
+				break;
+			case '"':
+				output += F("&quot;");
+				break;
+			case '\'':
+				output += F("&apos;");
+				break;
+			default:
+				output += *value;
+				break;
 		}
-		++value;
 	}
 }
 
-String getSSDPSchema()
-{
+} // namespace
+
+String getSSDPSchema() {
 	String schema;
-	if (!schema.reserve(2048)) return schema;
+	if (!schema.reserve(3072)) return schema;
 
 	schema += F(
 		"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
@@ -36,8 +49,7 @@ String getSSDPSchema()
 	if (activeIP == IPAddress(0, 0, 0, 0)) {
 		const String hostname = WiFi.hostname();
 		appendXmlEscaped(schema, hostname.c_str());
-	}
-	else {
+	} else {
 		schema += activeIP.toString();
 	}
 	schema += ':';
@@ -56,82 +68,82 @@ String getSSDPSchema()
 	schema += F("</modelDescription>\n\t\t<modelName>");
 	appendXmlEscaped(schema, FW_PRODUCT_MODEL_NAME);
 	schema += F("</modelName>\n\t\t<modelNumber>");
-
-	if (strnlen(E_MainVersion, sizeof(E_MainVersion)) == 0) {
-		appendXmlEscaped(schema, firmwareVersion.c_str());
-	}
-	else {
-		appendXmlEscaped(schema, E_MainVersion);
-	}
-
+	appendXmlEscaped(schema, FW_UPNP_SERVER_VERSION);
 	schema += F("</modelNumber>\n\t\t<modelURL>");
 	appendXmlEscaped(schema, FW_PRODUCT_MODEL_URL);
 	schema += F("</modelURL>\n\t\t<serialNumber>");
-
-	const String serialNumber =
-		E_SerialNumber == ErrorNum_ || E_SerialNumber >= UnDefinedNum_
-			? F("Unknown")
-			: String(E_SerialNumber);
+	const String serialNumber = getDeviceSerialNumber();
 	appendXmlEscaped(schema, serialNumber.c_str());
-
-	schema += F(
-		"</serialNumber>\n"
-		"\t\t<presentationURL>/</presentationURL>\n"
-		"\t\t<UDN>uuid:"
-	);
+	schema += F("</serialNumber>\n\t\t<UDN>uuid:");
 	appendXmlEscaped(schema, SSDPDevice.uuid());
-	schema += F("</UDN>\n\t</device>\n</root>\n");
+	schema += F(
+		"</UDN>\n"
+		"\t\t<serviceList>\n"
+		"\t\t\t<service>\n"
+		"\t\t\t\t<serviceType>"
+	);
+	appendXmlEscaped(schema, FW_UPNP_SERVICE_TYPE);
+	schema += F(
+		"</serviceType>\n"
+		"\t\t\t\t<serviceId>urn:upnp-org:serviceId:SwitchPower</serviceId>\n"
+		"\t\t\t\t<SCPDURL>/upnp/switchpower.xml</SCPDURL>\n"
+		"\t\t\t\t<controlURL>/upnp/control/switchpower</controlURL>\n"
+		"\t\t\t\t<eventSubURL>/upnp/event/switchpower</eventSubURL>\n"
+		"\t\t\t</service>\n"
+		"\t\t</serviceList>\n"
+		"\t\t<presentationURL>/</presentationURL>\n"
+		"\t</device>\n"
+		"</root>\n"
+	);
 
-	/*
-	 * Intentionally no serviceList here. FW_UPNP_SERVICE_TYPE controls SSDP
-	 * discovery only; a downstream product must provide the matching SOAP/GENA
-	 * implementation and description before opting in.
-	 */
 	return schema;
 }
 
-void initSSDP()
-{
+void initSSDP() {
 	SSDPDevice.setSchemaURL(FW_UPNP_SCHEMA_PATH);
 	SSDPDevice.setHTTPPort(HTTP_Port);
 	SSDPDevice.setName(WiFi.hostname().c_str());
 	SSDPDevice.setDeviceType(FW_UPNP_DEVICE_TYPE);
-	SSDPDevice.setSerialNumber(String(E_SerialNumber).c_str()); // ESP.getChipId()
+	const String serialNumber = getDeviceSerialNumber();
+	SSDPDevice.setSerialNumber(serialNumber.c_str());
 	SSDPDevice.setModelName(FW_PRODUCT_MODEL_NAME);
-	SSDPDevice.setModelNumber(E_MainVersion);
+	SSDPDevice.setModelNumber(FW_UPNP_SERVER_VERSION);
 	SSDPDevice.setModelURL(FW_PRODUCT_MODEL_URL);
 	SSDPDevice.setManufacturer(FW_MANUFACTURER_NAME);
 	SSDPDevice.setManufacturerURL(FW_MANUFACTURER_URL);
 	SSDPDevice.setURL("/");
+	SSDPDevice.setTTL(FW_UPNP_MULTICAST_TTL);
 	SSDPDevice.setInterval(FW_UPNP_CACHE_MAX_AGE_SECONDS);
 
-	if (strnlen(E_MainVersion, sizeof(E_MainVersion)) == 0) {
-		// If the version is not set, use the sketch MD5 as a fallback
-		SSDPDevice.setModelNumber(firmwareVersion.c_str());
-	}
+	server->on(
+		"/" FW_UPNP_SCHEMA_PATH,
+		HTTP_GET,
+		[](AsyncWebServerRequest *request) {
+			const String schema = getSSDPSchema();
+			if (schema.length() == 0) {
+				request->send(500, "text/plain", "server busy");
+				return;
+			}
 
-	server->on("/" FW_UPNP_SCHEMA_PATH, HTTP_GET, [](AsyncWebServerRequest * request) {
-		const String schema = getSSDPSchema();
-
-		if (schema.length() == 0) {
-			request->send(500, "text/plain", "server busy");
-			return;
+			AsyncWebServerResponse *response =
+				request->beginResponse(200, "text/xml; charset=utf-8", schema);
+			response->addHeader("Access-Control-Allow-Origin", "*");
+			response->addHeader(
+				"SERVER",
+				"ESP8266/1.0 UPnP/1.1 "
+					FW_UPNP_SERVER_PRODUCT "/" FW_UPNP_SERVER_VERSION,
+				true
+			);
+			if (request->hasHeader("Accept-Language")) {
+				response->addHeader("Content-Language", "en");
+			}
+			request->send(response);
 		}
-
-		AsyncWebServerResponse *response =
-			request->beginResponse(200, "text/xml; charset=utf-8", schema);
-		response->addHeader("Access-Control-Allow-Origin", "*");
-		response->addHeader(
-			"SERVER",
-			"ESP8266/1.0 UPnP/1.1 " FW_UPNP_SERVER_PRODUCT "/" FW_UPNP_SERVER_VERSION
-		);
-		request->send(response);
-	});
+	);
 
 	SSDPDevice.begin();
 }
 
-inline void SSDP_Service()
-{
+inline void SSDP_Service() {
 	SSDPDevice.handleClient();
 }

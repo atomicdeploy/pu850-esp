@@ -1,9 +1,9 @@
 # Product profiles and firmware transfer contract
 
-This repository is the shared upstream for ASA-derived ESP8266 firmware. PU850
-is the default product. Product forks should keep reusable networking, shell,
-build, and transfer code aligned with this repository and carry only their
-device-specific protocol and I/O logic.
+This directory is the Rayan Lamp downstream of the shared ASA-derived ESP8266
+firmware. It keeps the reusable networking, shell, build, discovery, and
+transfer code aligned with PU850 upstream while carrying only lamp-specific
+GPIO, HTTP/WebSocket commands, and the BinaryLight SwitchPower service.
 
 ## Compile-time identity
 
@@ -16,13 +16,12 @@ The built-in profiles are:
 
 | Profile | Numeric value | Intended use |
 | --- | ---: | --- |
-| `pu850` | `1` | PU850 indicator firmware (default) |
-| `rayanlamp` | `2` | Rayan Lamp downstream identity |
+| `pu850` | `1` | Shared PU850 upstream identity (testing only here) |
+| `rayanlamp` | `2` | Rayan Lamp identity (default in this downstream) |
 
 Examples:
 
 ```console
-build.cmd --product-profile pu850
 build.cmd --product-profile rayanlamp
 PRODUCT_PROFILE=rayanlamp ./build.sh
 ```
@@ -37,8 +36,7 @@ build.cmd
 Do not commit credentials in a profile or pass them through compiler flags,
 which can appear in process listings and build logs. If OTA authentication is
 required, copy `~secrets.h.example` to the ignored `~secrets.h` and define
-`FW_OTA_BEARER_TOKEN` there. Build summaries and metadata deliberately omit
-compiler flags, and the build scripts reject this token in `EXTRA_BUILD_FLAGS`.
+`FW_OTA_BEARER_TOKEN` there.
 
 ## Transfer endpoints
 
@@ -65,7 +63,7 @@ the running raw hash after reboot.
 
 ## Downstream policy
 
-A device fork should:
+This device fork should:
 
 1. Track this repository as its `upstream` remote.
 2. Rebase or merge shared firmware/tooling changes from `upstream/main`.

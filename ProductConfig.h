@@ -4,16 +4,18 @@
  * @file ProductConfig.h
  * @brief Compile-time product identity and shared firmware feature defaults.
  *
- * Every value may be overridden by a compiler -D flag or by a generated local
- * header included before this file. Keeping product identity here prevents
- * discovery, HTTP, WebSocket, and tooling strings from drifting independently.
+ * Non-secret values may be overridden by a compiler -D flag. Secrets belong
+ * in an ignored private header included before this file; command-line
+ * definitions can leak through process listings and build logs. Keeping
+ * product identity here prevents discovery, HTTP, WebSocket, and tooling
+ * strings from drifting independently.
  */
 
 #define FW_PRODUCT_PROFILE_PU850      1
 #define FW_PRODUCT_PROFILE_RAYAN_LAMP 2
 
 #ifndef FW_PRODUCT_PROFILE
-#define FW_PRODUCT_PROFILE FW_PRODUCT_PROFILE_PU850
+#define FW_PRODUCT_PROFILE FW_PRODUCT_PROFILE_RAYAN_LAMP
 #endif
 
 #if FW_PRODUCT_PROFILE == FW_PRODUCT_PROFILE_RAYAN_LAMP
@@ -53,6 +55,9 @@
 #endif
 #ifndef FW_UPNP_DEVICE_TYPE
 #define FW_UPNP_DEVICE_TYPE "urn:schemas-upnp-org:device:BinaryLight:1"
+#endif
+#ifndef FW_PRODUCT_INDEX_TEXT
+#define FW_PRODUCT_INDEX_TEXT FW_PRODUCT_NAME "\n"
 #endif
 
 #elif FW_PRODUCT_PROFILE == FW_PRODUCT_PROFILE_PU850

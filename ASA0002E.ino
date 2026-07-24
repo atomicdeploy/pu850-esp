@@ -1,2393 +1,1126 @@
 /************************************************************
- * Project code            : ASA0002E
- * Project name            : PU850's ESP8266 Firmware
- * Version                 : 2.1.0
- * Compiler                : gcc (built-in Arduino platform)
- * Editor                  : VS Code
- * Date                    : 1403/06/15
- * Ordered from            : Faravary Pand Caspian
- * Author                  : David@Refoua.me
- * Module Type             : Generic ESP8266 Module
- * Chip type               : ESP8266
- * CPU Clock frequency     : 80.000000 MHz
- * Flash Size              : 1.00 MB
- * Upload Speed            : 115200
- * Flash Mode              : QIO (fast)
- * Flash Frequency         : 40 MHz
-************************************************************/
+ * Project                 : Rayan Lamp firmware
+ * Module                  : Generic ESP8266
+ * Upstream lineage        : ASA0002E / PU850
+ * Device role             : UPnP BinaryLight and local lamp
+ ************************************************************/
 
 #include "ASA0002E.h"
-#include "defines.h"
 
 #include "Arduino.h"
-#include <algorithm>
-#include <functional>
-#include <memory>
-#include <vector>
-#include <list>
-
-#include "Uri.h"
-#include "Hash.h"
-#include "md5.h"
-
-#include <libb64/cencode.h>
-#include <libb64/cdecode.h>
-
-#include "LwipIntf.cpp"
-#include "lwip/opt.h"
-#include "lwip/udp.h"
-#include "lwip/inet.h"
-#include "lwip/igmp.h"
-#include "lwip/dns.h"
-#include "lwip/mem.h"
-#include <LwipDhcpServer.h>
-
 #include <ESP8266WiFi.h>
-#include <esp8266_peri.h>
-// #include <ESP8266WebServer.h>
-// #include <ESP8266HTTPClient.h>
-// #include <ESP8266WiFiMulti.h>
-// #include <ESP8266Ping.h>
 #include <ESP8266mDNS.h>
 #include <ESP8266NetBIOS.h>
 #include <ESP8266LLMNR.h>
-// #include <ESP8266SSDP.h>
-// #include <WebSocketsServer.h>
-#include <WiFiUdp.h>
-#include <WiFiClient.h>
-
-// #include <NetDiscovery.h>
-
-#include <NTPClient.h>
-
-// #include <DNSServer.h>
-// #include <StreamString.h>
-
-// #include <LittleFS.h>
-// #include <FS.h>
-
 #include <ESP_EEPROM.h>
+#include <flash_hal.h>
 
-// #include <AsyncMessagePack.h>
-#include <AsyncJson.h>
-#include <ArduinoJson.h>
-#include <JSON.h>
+#include "lwip/dns.h"
+#include "lwip/opt.h"
+#include "user_interface.h"
 
 #include <ESPAsyncTCP.h>
 #include <ESPAsyncWebServer.h>
-// #include <AsyncElegantOTA.h>
 
 #include "LocalLib/AsyncWebServer.h"
 #include "LocalLib/AsyncOTA.h"
 #include "LocalLib/FirmwareTransfer.h"
-#include "LocalLib/Sessions.h"
-#include "LocalLib/Authentication.h"
 #include "LocalLib/SSDP.h"
+#include "LocalLib/UPnPBinaryLight.h"
 #include "LocalLib/MNDP.h"
-
 #include "LocalLib/Shell.h"
-#include "LocalLib/Shell.cpp"
 #include "LocalLib/Telnet.h"
+
+// The original sketch keeps local sources outside Arduino's src directory.
+#include "LocalLib/Shell.cpp"
 #include "LocalLib/Telnet.cpp"
-#include "LocalLib/Public.h"
-#include "LocalLib/UART.h"
-
-// #include <ArduinoOTA.h>
-
-#include "LocalLib/Public.cpp"
-#include "LocalLib/UART.cpp"
-
 #include "LocalLib/AsyncWebServer.cpp"
-#include "LocalLib/Sessions.cpp"
 #include "LocalLib/SSDP.cpp"
+#include "LocalLib/UPnPBinaryLight.cpp"
 #include "LocalLib/MNDP.cpp"
-
-// #include "LocalLib/OTA.cpp"
-#include "LocalLib/AsyncOTA.cpp"
 #include "LocalLib/FirmwareTransfer.cpp"
+#include "LocalLib/AsyncOTA.cpp"
 
-// #include "LocalLib/RemoteCommand.cpp"
+namespace {
 
-#include "LocalLib/CrashHandler.h"
-#include "LocalLib/CrashHandler.cpp"
+LegacyLampSettings legacySettings = {};
+bool legacySettingsAvailable = false;
+bool legacySettingsInvalid = false;
 
-// DNSServer dnsServer;
+constexpr size_t alignedEEPROMSize(size_t size) {
+	return size < EEPROM_MIN_SIZE
+		? EEPROM_MIN_SIZE
+		: (size + 3U) & ~static_cast<size_t>(3U);
+}
 
-WiFiUDP ntpUDP;
+void Settings_Clear() {
+	memset(&flashSettings, 0, sizeof(flashSettings));
+	flashSettings.crc32 = ErrorNum_;
+	flashSettings.magic = LAMP_SETTINGS_MAGIC;
+	flashSettings.version = LAMP_SETTINGS_VERSION;
+	flashSettings.struct_size = sizeof(flashSettings);
+	copyFixedText(
+		flashSettings.hostname,
+		sizeof(flashSettings.hostname),
+		reinterpret_cast<const U8 *>(FW_PRODUCT_ID),
+		strlen(FW_PRODUCT_ID)
+	);
+}
 
-NTPClient timeClient(ntpUDP); // TODO: configure NTP
-// NTPClient timeClient(ntpUDP, "pool.ntp.org", 36000, 60000);
-
-// JSONVar dataValues;
-
-// ---------------------------------------------------------------
-
-void WiFi_Setup()
-{
-	// WIFI_OFF    = 0
-	// WIFI_STA    = 1
-	// WIFI_AP     = 2
-	// WIFI_AP_STA = 3
-
-	WiFi.persistent(false); // Don't save configuration in flash, we use our own
-
-	WiFi.mode(WIFI_OFF);
-	WiFi.disconnect(true);
-	WiFi.config(0U, 0U, 0U); // enable DHCP (INADDR_NONE)
-
-	onValueUpdate(ESP_Suffix_HostName, 0); // Perform `WiFi.setHostname(flashSettings.hostname)`
-
-	WiFi.softAPdisconnect(true); // clear AP's SSID and pre-shared key and disable AP mode.
-
-	setNetFlags(flashSettings.net_flags);
-
-	const U8 wifi_mode = wifi_get_opmode();
-
-	const bool sta_enabled = (wifi_mode & WIFI_STA),
-		   ap_enabled  = (wifi_mode & WIFI_AP);
-
-	if (ap_enabled)
-	{
-		// TODO: set static IP for AP
-		WiFi.softAPConfig( IPAddress(192,168,4,1), IPAddress(0,0,0,0), IPAddress(255,255,255,0) );
+bool settingsCRCIsValid(const LampSettings &settings) {
+	if (
+		settings.magic != LAMP_SETTINGS_MAGIC ||
+		settings.version != LAMP_SETTINGS_VERSION ||
+		settings.struct_size != sizeof(settings)
+	) {
+		return false;
 	}
 
-	if (sta_enabled)
-	{
-		// TODO: set static IP for station
-		/*
-		if ( !flashSettings.dhcp_enabled )
-		{
-			IPAddress ip(192,168,1,101);
-			IPAddress gateway(192,168,1,1);
-			IPAddress subnet(255,255,255,0);
-			IPAddress dns(8,8,8,8);
-			WiFi.config(ip, gateway, subnet, dns);
+	const U32 expected = calculateCRC32(
+		reinterpret_cast<const U8 *>(&settings) + sizeof(settings.crc32),
+		sizeof(settings) - sizeof(settings.crc32)
+	);
+	return expected == settings.crc32;
+}
+
+bool legacySettingsCRCIsValid(const LegacyLampSettings &settings) {
+	const U32 expected = calculateCRC32(
+		reinterpret_cast<const U8 *>(&settings) + sizeof(settings.crc32),
+		sizeof(settings) - sizeof(settings.crc32)
+	);
+	return expected == settings.crc32 && settings.crc32 != ErrorNum_;
+}
+
+bool legacyTextMatchesCurrent(
+	const C8 *legacy,
+	size_t legacyCapacity,
+	const U8 *current,
+	size_t currentLength
+) {
+	const size_t legacyLength = fixedTextLength(legacy, legacyCapacity);
+	if (legacyLength > currentLength) return false;
+	if (
+		legacyLength != 0 &&
+		memcmp(legacy, current, legacyLength) != 0
+	) {
+		return false;
+	}
+
+	// Short legacy values must match exactly. A value filling the old usable
+	// 15-byte field may be a prefix because old releases forcibly terminated
+	// that field and discarded the remaining SDK bytes.
+	return
+		legacyLength == currentLength ||
+		legacyLength >= legacyCapacity - 1;
+}
+
+void migrateLegacySettings() {
+	Settings_Clear();
+	flashSettings.net_flags = legacySettings.net_flags;
+	copyFixedText(
+		flashSettings.hostname,
+		sizeof(flashSettings.hostname),
+		reinterpret_cast<const U8 *>(legacySettings.hostname),
+		sizeof(legacySettings.hostname)
+	);
+	copyFixedText(
+		flashSettings.ap_ssid,
+		sizeof(flashSettings.ap_ssid),
+		reinterpret_cast<const U8 *>(legacySettings.ap_ssid),
+		sizeof(legacySettings.ap_ssid)
+	);
+	copyFixedText(
+		flashSettings.ap_password,
+		sizeof(flashSettings.ap_password),
+		reinterpret_cast<const U8 *>(legacySettings.ap_password),
+		sizeof(legacySettings.ap_password)
+	);
+	copyFixedText(
+		flashSettings.sta_ssid,
+		sizeof(flashSettings.sta_ssid),
+		reinterpret_cast<const U8 *>(legacySettings.sta_ssid),
+		sizeof(legacySettings.sta_ssid)
+	);
+	copyFixedText(
+		flashSettings.sta_password,
+		sizeof(flashSettings.sta_password),
+		reinterpret_cast<const U8 *>(legacySettings.sta_password),
+		sizeof(legacySettings.sta_password)
+	);
+
+	// Old releases shadowed SDK Wi-Fi buffers in 16-byte fields. When the SDK
+	// still contains the same value (or a longer value with the stored
+	// 15-byte prefix), recover the complete 32-byte SSID/64-byte PSK instead
+	// of permanently carrying forward historical truncation.
+	struct station_config station = {};
+	if (wifi_station_get_config(&station)) {
+		const size_t ssidLength =
+			fixedTextLength(station.ssid, sizeof(station.ssid));
+		if (
+			legacyTextMatchesCurrent(
+				legacySettings.sta_ssid,
+				sizeof(legacySettings.sta_ssid),
+				station.ssid,
+				ssidLength
+			)
+		) {
+			copyFixedText(
+				flashSettings.sta_ssid,
+				sizeof(flashSettings.sta_ssid),
+				station.ssid,
+				sizeof(station.ssid),
+				ssidLength
+			);
+			copyFixedText(
+				flashSettings.sta_password,
+				sizeof(flashSettings.sta_password),
+				station.password,
+				sizeof(station.password)
+			);
 		}
-		*/
 	}
 
-	if (wifi_mode != WIFI_OFF)
-	{
-		WiFi.forceSleepWake(); // wake up WiFi modem from sleep, if required
+	struct softap_config accessPoint = {};
+	if (wifi_softap_get_config(&accessPoint)) {
+		const size_t ssidLength =
+			accessPoint.ssid_len <= sizeof(accessPoint.ssid)
+				? accessPoint.ssid_len
+				: sizeof(accessPoint.ssid);
+		if (
+			legacyTextMatchesCurrent(
+				legacySettings.ap_ssid,
+				sizeof(legacySettings.ap_ssid),
+				accessPoint.ssid,
+				ssidLength
+			)
+		) {
+			copyFixedText(
+				flashSettings.ap_ssid,
+				sizeof(flashSettings.ap_ssid),
+				accessPoint.ssid,
+				sizeof(accessPoint.ssid),
+				ssidLength
+			);
+			copyFixedText(
+				flashSettings.ap_password,
+				sizeof(flashSettings.ap_password),
+				accessPoint.password,
+				sizeof(accessPoint.password)
+			);
+		}
 	}
 
-	if (ap_enabled)
-	{
-		WiFi.softAP(flashSettings.ap_ssid, flashSettings.ap_password);  // SoftAP Mode
+	const String currentHostname = WiFi.hostname();
+	if (
+		isValidHostName(currentHostname.c_str()) &&
+		legacyTextMatchesCurrent(
+			legacySettings.hostname,
+			sizeof(legacySettings.hostname),
+			reinterpret_cast<const U8 *>(currentHostname.c_str()),
+			currentHostname.length()
+		)
+	) {
+		copyFixedText(
+			flashSettings.hostname,
+			sizeof(flashSettings.hostname),
+			reinterpret_cast<const U8 *>(currentHostname.c_str()),
+			currentHostname.length()
+		);
 	}
-	else
-	{
-		WiFi.softAPdisconnect(true);
-	}
-
-	if (sta_enabled)
-	{
-		WiFi.begin(flashSettings.sta_ssid, flashSettings.sta_password); // Station Mode
-	}
-	else
-	{
-		WiFi.disconnect(true);
-	}
-
-	WiFi.setAutoReconnect(sta_enabled ? true : false);
-	WiFi.setAutoConnect(sta_enabled ? true : false);
-
-	if (wifi_mode == WIFI_OFF)
-	{
-		WiFi.forceSleepBegin(); // power off the WiFi hardware
-	}
-
-	// Call `SendNetStatus_ToPU()` in `loop()` later
-	oldNetStatus = 0xff;
 }
 
-void Settings_Clear()
-{
-	flashSettings.crc32 = (settingsError != 2) ? ErrorNum_ : flashSettings.crc32;
+} // namespace
 
-	flashSettings.net_flags = 0;
+void Settings_Begin() {
+	legacySettingsAvailable = false;
+	legacySettingsInvalid = false;
 
-	memset(flashSettings.hostname,     Null_, sizeof(flashSettings.hostname));
-	memset(flashSettings.ap_ssid,      Null_, sizeof(flashSettings.ap_ssid));
-	memset(flashSettings.ap_password,  Null_, sizeof(flashSettings.ap_password));
-	memset(flashSettings.sta_ssid,     Null_, sizeof(flashSettings.sta_ssid));
-	memset(flashSettings.sta_password, Null_, sizeof(flashSettings.sta_password));
+	U32 storedSize = 0;
+	const uint32_t eepromAddress =
+		static_cast<uint32_t>(EEPROM_start) - 0x40200000U;
+	const bool headerRead =
+		flash_hal_read(
+			eepromAddress,
+			sizeof(storedSize),
+			reinterpret_cast<U8 *>(&storedSize)
+		) == FLASH_HAL_OK;
+
+	if (
+		headerRead &&
+		storedSize == alignedEEPROMSize(sizeof(LegacyLampSettings))
+	) {
+		// Read the old-sized buffer only when the on-flash size says it is
+		// legacy. Calling begin() again below releases it without commit, so a
+		// corrupt legacy bitmap can never be overwritten accidentally.
+		EEPROM.begin(sizeof(LegacyLampSettings));
+		if (EEPROM.percentUsed() >= 0) {
+			EEPROM.get(0, legacySettings);
+			legacySettingsAvailable =
+				legacySettingsCRCIsValid(legacySettings);
+			legacySettingsInvalid = !legacySettingsAvailable;
+		} else {
+			legacySettingsInvalid = true;
+		}
+	}
+
+	EEPROM.begin(sizeof(LampSettings));
 }
 
-bool Settings_Read()
-{
-	U16 addr = 0;
-
+bool Settings_Read() {
 	settingsError = 0xff;
-
 	Settings_Clear();
 
-	if (EEPROM.percentUsed() >= 0)
-	{
-		EEPROM.get(addr, flashSettings); addr += sizeof(flashSettings);
-
-		const U32 crcOfData = calculateCRC32(((U8*) &flashSettings) + sizeof(flashSettings.crc32), sizeof(flashSettings) - sizeof(flashSettings.crc32));
-
-		if (crcOfData == flashSettings.crc32)
-		{
+	if (EEPROM.percentUsed() >= 0) {
+		LampSettings storedSettings = {};
+		EEPROM.get(0, storedSettings);
+		if (settingsCRCIsValid(storedSettings)) {
+			flashSettings = storedSettings;
+			flashSettings.hostname[sizeof(flashSettings.hostname) - 1] = Null_;
+			flashSettings.ap_ssid[sizeof(flashSettings.ap_ssid) - 1] = Null_;
+			flashSettings.ap_password[
+				sizeof(flashSettings.ap_password) - 1
+			] = Null_;
+			flashSettings.sta_ssid[sizeof(flashSettings.sta_ssid) - 1] = Null_;
+			flashSettings.sta_password[
+				sizeof(flashSettings.sta_password) - 1
+			] = Null_;
 			settingsError = 0;
 			return OK_;
 		}
 	}
 
-	settingsError = (flashSettings.crc32 == ErrorNum_) ? 1 : 2;
-
-	Settings_Clear();
-
-	flashSettings.net_flags = getNetFlags();
-
-	memcpy(flashSettings.hostname, wifi_station_hostname, sizeof(flashSettings.hostname) - 1);
-
-	struct station_config config;
-
-	if (wifi_station_get_config(&config))
-	{
-		strncpy(flashSettings.sta_ssid,     (C8*) config.ssid,     sizeof(flashSettings.sta_ssid)     - 1);
-		strncpy(flashSettings.sta_password, (C8*) config.password, sizeof(flashSettings.sta_password) - 1);
+	if (legacySettingsAvailable) {
+		migrateLegacySettings();
+		legacySettingsAvailable = false;
+		const bool saved = Settings_Write();
+		if (!saved) settingsError = 3;
+		return OK_;
 	}
 
-	struct softap_config ap_config;
+	settingsError =
+		EEPROM.percentUsed() < 0 && !legacySettingsInvalid
+			? 1
+			: 2;
+	Settings_Clear();
+	flashSettings.net_flags = static_cast<U8>(getNetFlags());
 
-	if (wifi_softap_get_config(&ap_config))
-	{
-		strncpy(flashSettings.ap_ssid,     (C8*) ap_config.ssid,     sizeof(flashSettings.ap_ssid)     - 1);
-		strncpy(flashSettings.ap_password, (C8*) ap_config.password, sizeof(flashSettings.ap_password) - 1);
+	const String currentHostname = WiFi.hostname();
+	if (isValidHostName(currentHostname.c_str())) {
+		copyFixedText(
+			flashSettings.hostname,
+			sizeof(flashSettings.hostname),
+			reinterpret_cast<const U8 *>(currentHostname.c_str()),
+			currentHostname.length()
+		);
+	}
+
+	struct station_config station = {};
+	if (wifi_station_get_config(&station)) {
+		copyFixedText(
+			flashSettings.sta_ssid,
+			sizeof(flashSettings.sta_ssid),
+			station.ssid,
+			sizeof(station.ssid)
+		);
+		copyFixedText(
+			flashSettings.sta_password,
+			sizeof(flashSettings.sta_password),
+			station.password,
+			sizeof(station.password)
+		);
+	}
+
+	struct softap_config accessPoint = {};
+	if (wifi_softap_get_config(&accessPoint)) {
+		copyFixedText(
+			flashSettings.ap_ssid,
+			sizeof(flashSettings.ap_ssid),
+			accessPoint.ssid,
+			sizeof(accessPoint.ssid),
+			accessPoint.ssid_len
+		);
+		copyFixedText(
+			flashSettings.ap_password,
+			sizeof(flashSettings.ap_password),
+			accessPoint.password,
+			sizeof(accessPoint.password)
+		);
 	}
 
 	return NotOK_;
 }
 
-bool Settings_Write()
-{
-	U16 addr = 0;
+bool Settings_Write() {
+	flashSettings.magic = LAMP_SETTINGS_MAGIC;
+	flashSettings.version = LAMP_SETTINGS_VERSION;
+	flashSettings.struct_size = sizeof(flashSettings);
+	flashSettings.hostname[sizeof(flashSettings.hostname) - 1] = Null_;
+	flashSettings.ap_ssid[sizeof(flashSettings.ap_ssid) - 1] = Null_;
+	flashSettings.ap_password[sizeof(flashSettings.ap_password) - 1] = Null_;
+	flashSettings.sta_ssid[sizeof(flashSettings.sta_ssid) - 1] = Null_;
+	flashSettings.sta_password[sizeof(flashSettings.sta_password) - 1] = Null_;
+	flashSettings.crc32 = calculateCRC32(
+		reinterpret_cast<const U8 *>(&flashSettings) +
+			sizeof(flashSettings.crc32),
+		sizeof(flashSettings) - sizeof(flashSettings.crc32)
+	);
 
-	flashSettings.crc32 = calculateCRC32(((U8*) &flashSettings) + sizeof(flashSettings.crc32), sizeof(flashSettings) - sizeof(flashSettings.crc32));
-
-	EEPROM.put(addr, flashSettings); addr += sizeof(flashSettings);
-
-	const bool success = EEPROM.commit() ? OK_ : NotOK_;
-
-	if (success == OK_)
-	{
-		settingsError = 0;
-	}
-
+	EEPROM.put(0, flashSettings);
+	const bool success = EEPROM.commit();
+	if (success) settingsError = 0;
 	return success;
 }
 
-void StreamBulkDataAsResponse(AsyncWebServerRequest *request)
-{
-	dataTimeOut = millis();
-	eMasterStatus = Busy_;
-	onValueUpdate(ESP_Suffix_Status, eMasterStatus);
+void applyHostname() {
+	if (!isValidHostName(flashSettings.hostname)) {
+		strncpy(
+			flashSettings.hostname,
+			FW_PRODUCT_ID,
+			sizeof(flashSettings.hostname) - 1
+		);
+		flashSettings.hostname[sizeof(flashSettings.hostname) - 1] = Null_;
+	}
 
-	AsyncClient* client = request->client();
-
-	AsyncWebServerResponse *response = request->beginChunkedResponse("application/octet-stream", [&](uint8_t *writeBuffer, size_t maxWriteLength, size_t totalWritten) -> size_t {
-		U32 writtenLength = 0;
-
-		if (!BulkDetected)
-		{
-			LogMessageInFile("Cancelling File Receive Operation (terminated = true)");
-
-			Cancel_FileReceiveOperation(true);
-			return writtenLength;
-		}
-
-		while (!writtenLength)
-		{
-			SerialPortReceiveProcess();
-
-			while (GetBulkRemain() > 0 && writtenLength < maxWriteLength)
-				writeBuffer[writtenLength++] = ReadFromBulk();
-
-			if (writtenLength > 0) {
-				dataTimeOut = millis();
-			}
-
-			if (FinalDataSize && BulkTotalRead >= FinalDataSize) {
-				eOldMasterStatus = 0xff;
-				dataTimeOut = 0;
-				BulkReset(0);
-				return writtenLength;
-			}
-
-			if (BulkOverflow || eProcessState != WaitforBulk_) {
-				LogMessageInFile("Cancelling File Receive Operation (terminated = false)");
-
-				Cancel_FileReceiveOperation(false);
-				return writtenLength;
-			}
-		}
-
-		return writtenLength;
-	});
-
-	client->onPoll([&](void *arg, AsyncClient *client) {
-		if (BulkDetected) return;
-
-		LogMessageInFile("Cancelling File Receive Operation (terminated = false)");
-
-		Cancel_FileReceiveOperation(false);
-		if (client->connected()) client->stop();
-	}, NULL);
-
-	request->onDisconnect([&]() {
-		LogMessageInFile("Cancelling File Receive Operation (terminated = true)");
-
-		Cancel_FileReceiveOperation(true);
-		if (BulkOverflow) ws.textAll("msg:5,overflow"); // inform of overflow if `BulkOverflow` was set
-	});
-
-	request->send(response);
+	WiFi.setHostname(flashSettings.hostname);
+	MDNS.setHostname(flashSettings.hostname);
+	NBNS.begin(flashSettings.hostname);
+	LLMNR.begin(flashSettings.hostname);
+	SSDPDevice.setName(flashSettings.hostname);
+	SSDPDevice.update();
 }
 
-// ---------------------------------------------------------------
+void WiFi_Setup() {
+	WiFi.persistent(false);
+	WiFi.mode(WIFI_OFF);
+	WiFi.disconnect(true);
+	WiFi.config(0U, 0U, 0U);
+	applyHostname();
+	WiFi.softAPdisconnect(false);
 
-// Add Cross-Origin headers to the response
-AsyncCorsMiddleware cors;
+	setNetFlags(flashSettings.net_flags);
+	const U8 mode = wifi_get_opmode();
+	const bool stationEnabled = (mode & WIFI_STA) != 0;
+	const bool accessPointEnabled = (mode & WIFI_AP) != 0;
 
-// Called when `/login` route is reached
-LoginHandler loginHandler;
+	if (accessPointEnabled) {
+		WiFi.softAPConfig(
+			IPAddress(192, 168, 4, 1),
+			IPAddress(0, 0, 0, 0),
+			IPAddress(255, 255, 255, 0)
+		);
+	}
 
-// Collects the extracted username/password and session token credentials
-AuthenticationMiddleware authMiddleware;
+	WiFi.forceSleepWake();
 
-// Only allows requests with valid session ids to pass
-AuthorizationMiddleware authzMiddleware;
+	if (accessPointEnabled) {
+		WiFi.softAP(flashSettings.ap_ssid, flashSettings.ap_password);
+	} else {
+		WiFi.softAPdisconnect(true);
+	}
 
-// Store the username/password and token in the request attributes
-void AuthenticationMiddleware::collectCreds(AsyncWebServerRequest *request) {
-	String username = "", password = "", token = "";
+	if (stationEnabled) {
+		WiFi.begin(flashSettings.sta_ssid, flashSettings.sta_password);
+	} else {
+		WiFi.disconnect(true);
+	}
 
-	// Extract credentials from the Authorization request header
-	const AsyncWebHeader* authHeader = request->getHeader(F("Authorization"));
+	WiFi.setAutoReconnect(stationEnabled);
+	WiFi.setAutoConnect(stationEnabled);
+}
 
-	if (authHeader != nullptr) {
-		const String value = authHeader->value();
+void registerLampRoutes() {
+	server->on(
+		"/beep",
+		HTTP_GET | HTTP_POST,
+		[](AsyncWebServerRequest *request) {
+			int requested = request->hasArg(F("count"))
+				? request->arg(F("count")).toInt()
+				: 1;
+			if (requested < 1) requested = 1;
+			if (requested > 10) requested = 10;
 
-		// Extract the username and password
-		if (value.startsWith(F("Basic "))) {
-			const String encodedCredentials = value.substring(6); // Skip "Basic " prefix (6 characters)
+			playBeeps(static_cast<U8>(requested));
+			ws.printfAll("beep:%u", static_cast<U8>(requested));
+			request->send(200, "text/plain", "ok!");
+		}
+	);
 
-			// Decode the base64-encoded credentials
-			base64_decodestate state;
-			base64_init_decodestate(&state);
-			char decodedCredentials[encodedCredentials.length()]; // Adjust the buffer size as needed
-			const int decodedLength = base64_decode_block(encodedCredentials.c_str(), encodedCredentials.length(), decodedCredentials, &state);
-			decodedCredentials[decodedLength] = '\0';
+	server->on(
+		"/message/send",
+		HTTP_POST,
+		[](AsyncWebServerRequest *request) {
+			if (!request->hasArg(F("text"))) {
+				request->send(400, "text/plain", "missing `text` argument");
+				return;
+			}
 
-			// Find the colon separator index
-			int colonIndex = -1;
-			for (int i = 0; i < decodedLength; i++) {
-				if (decodedCredentials[i] == ':') {
-					colonIndex = i;
-					break;
+			String message = request->arg(F("text"));
+			if (message.length() > 256) {
+				request->send(413, "text/plain", "message is too long");
+				return;
+			}
+
+			// The same text is mirrored to serial and Telnet shells. Strip all
+			// ASCII controls (especially ESC and BEL), not just CR/LF, so an
+			// HTTP caller cannot inject terminal control sequences.
+			for (size_t index = 0; index < message.length(); ++index) {
+				const U8 value = static_cast<U8>(message[index]);
+				if (value < 0x20U || value == 0x7fU) {
+					message.setCharAt(index, ' ');
 				}
 			}
+			ws.textAll("message:" + message);
 
-			if (colonIndex != -1) {
-				username = String(decodedCredentials).substring(0, colonIndex);
-				password = String(decodedCredentials).substring(colonIndex + 1);
-			}
+			const String shellLine = "Message: " + message;
+			ShellBroadcastLine(shellLine.c_str());
+			request->send(200, "text/plain", "ok!");
 		}
+	);
 
-		// Extract the session token
-		else if (value.startsWith(F("Bearer ")) ){
-			if (value.length() <= 7 + TOKEN_LENGTH)
-			{
-				token = value.substring(7, 7 + TOKEN_LENGTH); // Skip "Bearer " prefix (7 characters)
-			}
+	server->on(
+		"/lamp/on",
+		HTTP_GET | HTTP_POST,
+		[](AsyncWebServerRequest *request) {
+			setLampState(true);
+			request->send(200, "text/plain", "ok!");
 		}
-	}
+	);
 
-	// Extract the username and password from the request parameters (only for `/login` route)
-	if (LoginHandler::isLoginRequest(request)) {
-		if (request->hasArg(F("username")))
-			username = request->arg(F("username"));
-
-		if (request->hasArg(F("password")))
-			password = request->arg(F("password"));
-
-//List all parameters
-int params = request->params();
-for(int i=0;i<params;i++){
-  const AsyncWebParameter* p = request->getParam(i);
-  if(p->isFile()){ //p->isPost() is also true
-    Serial.printf("FILE[%s]: %s, size: %u\n", p->name().c_str(), p->value().c_str(), p->size());
-  } else if(p->isPost()){
-    Serial.printf("POST[%s]: %s\n", p->name().c_str(), p->value().c_str());
-  } else {
-    Serial.printf("GET[%s]: %s\n", p->name().c_str(), p->value().c_str());
-  }
-}
-
-//List all parameters (Compatibility)
-int args = request->args();
-for(int i=0;i<args;i++){
-  Serial.printf("ARG[%s]: %s\n", request->argName(i).c_str(), request->arg(i).c_str());
-}
-
-	}
-
-	// Extract the authentication token from the request cookies
-	const AsyncWebHeader* cookiesHeader = request->getHeader(F("Cookie"));
-
-	if (cookiesHeader != nullptr) {
-		const String value = cookiesHeader->value();
-
-		const int tokenIndex = value.indexOf(F("TOKEN="));
-
-		if (tokenIndex != -1)
-		{
-			int endIndex = value.indexOf(';', tokenIndex);
-			if (endIndex == -1) endIndex = value.length();
-
-			int tokenLength = endIndex - (tokenIndex + 6); // 6 is the length of "TOKEN="
-
-			if (tokenLength > 0 && tokenLength <= TOKEN_LENGTH) {
-				token = value.substring(tokenIndex + 6, endIndex);
-			}
+	server->on(
+		"/lamp/off",
+		HTTP_GET | HTTP_POST,
+		[](AsyncWebServerRequest *request) {
+			setLampState(false);
+			request->send(200, "text/plain", "ok!");
 		}
-	}
+	);
 
-	// Extract the token from the request query parameters
-	if (request->hasArg(F("token"))) {
-		token = request->arg(F("token"));
-	}
+	server->on(
+		"/lamp/toggle",
+		HTTP_GET | HTTP_POST,
+		[](AsyncWebServerRequest *request) {
+			setLampState(relayState == LOW);
+			request->send(200, "text/plain", "ok!");
+		}
+	);
 
-	// Store the extracted credentials in the request attributes
-	storeAttribute(request, "username", username);
-	storeAttribute(request, "password", password);
-	storeAttribute(request, "token", token);
+	server->on(
+		"/lamp/get",
+		HTTP_GET,
+		[](AsyncWebServerRequest *request) {
+			request->send(
+				200,
+				"text/plain",
+				relayState == HIGH ? "ON" : "OFF"
+			);
+		}
+	);
 }
 
-// Check if the session token is valid
-int AuthenticationMiddleware::checkSession(AsyncWebServerRequest *request) const {
-	int sessionId = -1;
+void registerNetworkRoutes() {
+	server->on(
+		"/wifi/signal",
+		HTTP_GET,
+		[](AsyncWebServerRequest *request) {
+			const S8 rssi = wifi_station_get_rssi();
+			String quality = "Invalid";
 
-	char token_bytes[TOKEN_LENGTH / 2];
+			if (rssi != 31) {
+				if (rssi <= -110) quality = "No signal";
+				else if (rssi <= -80) quality = "Bad";
+				else if (rssi <= -70) quality = "Low";
+				else if (rssi <= -60) quality = "Normal";
+				else if (rssi <= -50) quality = "Good";
+				else quality = "Excellent";
+			}
 
-	// Extract the session token from the request attributes
-	const String token = String(request->getAttribute("token", ""));
+			request->send(
+				200,
+				"text/plain",
+				String(rssi) + "\n" + quality
+			);
+		}
+	);
 
-	// Check if the session token is valid
-	if (token.length() == TOKEN_LENGTH && parseHexString(token, token_bytes)) {
+	server->on(
+		"/wifi/country",
+		HTTP_GET,
+		[](AsyncWebServerRequest *request) {
+			wifi_country_t country = {};
+			wifi_get_country(&country);
+			country.cc[2] = Null_;
+			const String countryCode = isprint(country.cc[0])
+				? String(country.cc)
+				: String("(unknown)");
+			request->send(
+				200,
+				"text/plain",
+				"country: " + countryCode + "\n"
+			);
+		}
+	);
 
-		// Check if the session token is present in the sessions list
-		sessionId = validateSession(token_bytes, request->client()->remoteIP());
+	server->on(
+		"/wifi/status",
+		HTTP_GET,
+		[](AsyncWebServerRequest *request) {
+			request->send(
+				200,
+				"text/plain",
+				"ap status: " + String(getAPStatus()) + "\n" +
+				"st status: " + String(getStationStatus()) + "\n"
+			);
+		}
+	);
 
-		storeAttribute(request, "session_id", String(sessionId));
-	}
+	server->on(
+		"/config/ap",
+		HTTP_GET,
+		[](AsyncWebServerRequest *request) {
+			struct softap_config config = {};
+			struct ip_info ip = {};
+			const bool success =
+				wifi_softap_get_config(&config) &&
+				wifi_get_ip_info(SOFTAP_IF, &ip);
 
-	return sessionId;
+			if (!success) {
+				request->send(500, "text/plain", "fail");
+				return;
+			}
 
+			const size_t ssidLength =
+				config.ssid_len <= sizeof(config.ssid)
+					? config.ssid_len
+					: sizeof(config.ssid);
+			const String ssid = stringFromFixedText(
+				config.ssid,
+				sizeof(config.ssid),
+				ssidLength
+			);
+#if FW_EXPOSE_WIFI_CREDENTIALS
+			const String password = stringFromFixedText(
+				config.password,
+				sizeof(config.password)
+			);
+#endif
+			request->send(
+				200,
+				"text/plain",
+				"ssid: " + ssid + "\n" +
+#if FW_EXPOSE_WIFI_CREDENTIALS
+				"pass: " + password + "\n" +
+#else
+				"pass: (redacted)\n" +
+#endif
+				"ip: " + IPAddress(ip.ip.addr).toString() + "\n" +
+				"netmask: " + IPAddress(ip.netmask.addr).toString() + "\n"
+			);
+		}
+	);
+
+	server->on(
+		"/config/st",
+		HTTP_GET,
+		[](AsyncWebServerRequest *request) {
+			struct station_config config = {};
+			struct ip_info ip = {};
+			const bool success =
+				wifi_station_get_config(&config) &&
+				wifi_get_ip_info(STATION_IF, &ip);
+
+			if (!success) {
+				request->send(500, "text/plain", "fail");
+				return;
+			}
+
+			const String ssid = stringFromFixedText(
+				config.ssid,
+				sizeof(config.ssid)
+			);
+#if FW_EXPOSE_WIFI_CREDENTIALS
+			const String password = stringFromFixedText(
+				config.password,
+				sizeof(config.password)
+			);
+#endif
+			const ip_addr_t dns1 = *dns_getserver(0);
+			const ip_addr_t dns2 = *dns_getserver(1);
+			request->send(
+				200,
+				"text/plain",
+				"ssid: " + ssid + "\n" +
+#if FW_EXPOSE_WIFI_CREDENTIALS
+				"pass: " + password + "\n" +
+#else
+				"pass: (redacted)\n" +
+#endif
+				"dhcp: " +
+					String(
+						wifi_station_dhcpc_status() == DHCP_STARTED
+							? "enabled"
+							: "disabled"
+					) +
+					"\n" +
+				"ip: " + IPAddress(ip.ip.addr).toString() + "\n" +
+				"netmask: " + IPAddress(ip.netmask.addr).toString() + "\n" +
+				"gw: " + IPAddress(ip.gw.addr).toString() + "\n" +
+				"dns: " + IPAddress(dns1).toString() + ", " +
+					IPAddress(dns2).toString() + "\n"
+			);
+		}
+	);
+
+	server->on(
+		"/hostname/check",
+		HTTP_GET | HTTP_POST,
+		[](AsyncWebServerRequest *request) {
+			if (!request->hasArg(F("value"))) {
+				request->send(400, "text/plain", "missing `value` argument");
+				return;
+			}
+
+			const String value = request->arg(F("value"));
+			if (!isValidHostName(value.c_str())) {
+				request->send(400, "text/plain", "invalid hostname provided");
+				return;
+			}
+
+			IPAddress address;
+			if (!WiFi.hostByName(value.c_str(), address)) {
+				request->send(404, "text/plain", "hostname not found");
+				return;
+			}
+
+			request->send(200, "text/plain", address.toString());
+		}
+	);
 }
 
-// Called when the `/login` route is reached
-void LoginHandler::handleLogin(AsyncWebServerRequest *request) {
-	// Extract the username and password from the request attributes
-	const String username = String(request->getAttribute("username", ""));
-	const String password = String(request->getAttribute("password", ""));
+void registerDiagnosticRoutes() {
+	server->on(
+		"/update/info",
+		HTTP_GET,
+		[](AsyncWebServerRequest *request) {
+			if (!FirmwareTransferAuthorize(request)) return;
 
+			String response;
+			response.reserve(256);
+			response += "{\"product\":\"" FW_PRODUCT_ID "\",";
+			response += "\"name\":\"" FW_PRODUCT_NAME "\",";
+			response += "\"model\":\"" FW_PRODUCT_MODEL_NAME "\",";
+			response += "\"hash\":\"" + String(ESP.getSketchMD5()) + "\",";
+			response += "\"size\":" + String(ESP.getSketchSize()) + ",";
+			response += "\"free\":" + String(ESP.getFreeSketchSpace()) + ",";
+#if FW_ENABLE_FIRMWARE_DOWNLOAD
+			response += "\"download\":\"/firmware/download\",";
+#else
+			response += "\"download\":null,";
+#endif
+			response += "\"date\":\"" __DATE__ " " __TIME__ "\"}";
+			request->send(200, "application/json", response);
+		}
+	);
 
+	server->on(
+		"/debug/info",
+		HTTP_GET,
+		[](AsyncWebServerRequest *request) {
+			request->send(
+				200,
+				"text/plain",
+				"uptime: " + getFormattedUptime(millis() / 1000) + "\n" +
+				"reset: " + ESP.getResetInfo() + "\n" +
+				"heap free: " + String(ESP.getFreeHeap()) + "\n" +
+				"websocket clients: " + String(ws.count()) + "\n"
+			);
+		}
+	);
+
+	server->on(
+		"/info",
+		HTTP_GET,
+		[](AsyncWebServerRequest *request) {
+			request->send(
+				200,
+				"text/plain",
+				"product: " FW_PRODUCT_ID "\n"
+				"product name: " FW_PRODUCT_NAME "\n"
+				"model: " FW_PRODUCT_MODEL_NAME "\n"
+				"serial: " + getDeviceSerialNumber() + "\n" +
+				"hostname: " + String(WiFi.hostname()) + "\n" +
+				"lamp: " + String(relayState == HIGH ? "ON" : "OFF") + "\n" +
+				"wifi version: " + String(ESP.getFullVersion()) +
+					"/WebServer:" ASYNCWEBSERVER_VERSION + "\n" +
+				"esp chip id: " + String(ESP.getChipId(), HEX) + "\n" +
+				"flash chip id: " + String(ESP.getFlashChipId(), HEX) + "\n" +
+				"firmware hash: " + String(ESP.getSketchMD5()) +
+					(firmwareIsValid ? "" : " (CORRUPTED!)") + "\n" +
+				"st mac: " + WiFi.macAddress() + "\n" +
+				"ap mac: " + WiFi.softAPmacAddress() + "\n" +
+				"client ip: " + request->client()->remoteIP().toString() + "\n" +
+				"flash size: " + humanReadableBytes(ESP.getFlashChipSize()) +
+					(ESP.getFlashChipSize() == ESP.getFlashChipRealSize()
+						? ""
+						: " (real: " +
+							humanReadableBytes(ESP.getFlashChipRealSize()) +
+							")") +
+					"\n" +
+				"program usage: " +
+					String(
+						(ESP.getSketchSize() * 100) /
+						(ESP.getSketchSize() + ESP.getFreeSketchSpace())
+					) +
+					"%\n" +
+				"settings hash: " + String(flashSettings.crc32, HEX) +
+					(settingsError == 0
+						? ""
+						: ", status: " + String(settingsError)) +
+					"\n" +
+				"heap free: " + String(ESP.getFreeHeap()) + "\n" +
+				"heap largest block: " +
+					String(ESP.getMaxFreeBlockSize()) + "\n" +
+				"heap fragmentation: " +
+					String(ESP.getHeapFragmentation()) + "%\n" +
+				"reset reason: " + ESP.getResetReason() + "\n" +
+				"reset info: " + ESP.getResetInfo() + "\n" +
+				"build: " __DATE__ " " __TIME__ "\n" +
+				"uptime: " + getFormattedUptime(millis() / 1000) + "\n"
+			);
+		}
+	);
 }
 
-// ---------------------------------------------------------------
+void setup() {
+	pinMode(buttonPin, INPUT_PULLUP);
+	pinMode(relayPin, OUTPUT);
+	pinMode(buzzerPin, OUTPUT);
+	digitalWrite(relayPin, relayState);
+	buttonState = digitalRead(buttonPin);
+	lastButtonState = buttonState;
 
-void setup()
-{
-
-	Serial.begin(BAUD_RATE);
-	Serial.setRxBufferSize(UART_BUFFER_SIZE);
-
-	#ifdef DebugOnSerial
-	Serial.setDebugOutput(true);
-	// USC0(0) |= (1 << UCLBE); // enable SERIAL_LOOPBACK
-	#endif
-
-	pinMode(GWP, OUTPUT); digitalWrite(GWP, LOW); // Set as ready on boot
-
-	#ifdef DebugTools
-	// WriteToDebug(ESP.getResetInfo());
-	#endif
-
-	// ---------------------------------------------------------------
-
-	firmwareVersion = ESP.getSketchMD5();
+	Serial.begin(LAMP_SERIAL_BAUD);
+	Serial.setRxBufferSize(256);
 
 	firmwareIsValid = ESP.checkFlashCRC();
-
-	EEPROM.begin(max((size_t)sizeof(flashSettings), EEPROM_MIN_SIZE));
-
+	Settings_Begin();
 	Settings_Read();
 
-	// ---------------------------------------------------------------
-
-	// stationConnectedHandler = WiFi.onSoftAPModeStationConnected(&onStationConnected);
-	// stationDisconnectedHandler = WiFi.onSoftAPModeStationDisconnected(&onStationDisconnected);
-
-	// WiFiEventHandler stationConnectedHandler;
-	// WiFiEventHandler stationDisconnectedHandler;
-	// WiFiEventHandler probeRequestPrintHandler;
-	// WiFiEventHandler probeRequestBlinkHandler;
-
-	// void onStationConnected(const WiFiEventSoftAPModeStationConnected& event) { }
-	// void onStationDisconnected(const WiFiEventSoftAPModeStationDisconnected& event) { }
-
 	wifi_set_event_handler_cb(wifi_handle_event_cb);
-
 	WiFi_Setup();
 
-	// ---------------------------------------------------------------
-
-	// dnsServer.start(53, "*", WiFi.softAPIP());
-
 	delete server;
-
 	server = new AsyncWebServer(HTTP_Port);
-
-	// ArduinoOTA.setHostname(WiFi.hostname().c_str());
-	// ArduinoOTA.begin();
-
-	// AsyncElegantOTA.setID(WiFi.hostname().c_str());
-
-	// AsyncElegantOTA.begin(server);
-
-	AsyncOTA.begin(server);
 
 	MDNS.begin(WiFi.hostname().c_str());
 	NBNS.begin(WiFi.hostname().c_str());
 	LLMNR.begin(WiFi.hostname().c_str());
-
-	MDNS.addService("http", "tcp", HTTP_Port); // service name, protocol, port
+	MDNS.addService("http", "tcp", HTTP_Port);
 
 	initSSDP();
-
+	initUPnPBinaryLight();
 	initWebSocket();
 
-	initSessions();
+	registerLampRoutes();
+	registerNetworkRoutes();
+	registerDiagnosticRoutes();
+	RegisterFirmwareTransferRoutes(server);
 
-	timeClient.begin();
-
-	// timeClient.setTimeOffset(0); // TODO: set time offset
-
-	server->onNotFound([&](AsyncWebServerRequest *request) {
-		/*
-		if (request->method() == HTTP_OPTIONS) {
-			return request->send(200);
+	server->on(
+		"/",
+		HTTP_GET,
+		[](AsyncWebServerRequest *request) {
+			request->send(
+				200,
+				"text/plain; charset=UTF-8",
+				relayState == HIGH ? on_index_content : off_index_content
+			);
 		}
-		*/
+	);
 
+	server->onNotFound([](AsyncWebServerRequest *request) {
+		if (request->method() == HTTP_OPTIONS) {
+			request->send(204);
+			return;
+		}
 		request->send(404, "text/plain", "API Not Found");
 	});
 
-	server->on("/beep", HTTP_GET|HTTP_POST, [&](AsyncWebServerRequest *request) {
-		const int count = request->hasArg(F("count")) ? request->arg(F("count")).toInt() : 1;
-		Request_Beep(count);
-		request->send(200, "text/plain", "beep");
-	});
-
-	server->on("/message/send", HTTP_POST, [&](AsyncWebServerRequest *request) {
-		if (!request->hasArg(F("text")))
-		{
-			request->send(400, "text/plain", "missing `text` argument");
-			return;
-		}
-
-		const String text = request->arg(F("text"));
-
-		const bool success = Request_SendMessage_ToPU(text.c_str(), 0, 0, ID_WiFiIcon_);
-
-		request->send(200, "text/plain", success == OK_ ? "ok!" : "fail");
-	});
-
-	server->on("/weight/display", HTTP_GET|HTTP_POST, [&](AsyncWebServerRequest *request) {
-		bool success = false;
-
-		if (!request->hasArg(F("value")) && request->method() != HTTP_POST)
-		{
-			const U8 result = Request_IsWeightHidden();
-
-			if (result >= UnDefinedNum_)
-			{
-				request->send(400, "text/plain", "fail");
-				return;
-			}
-
-			request->send(200, "text/plain", result == Yes_ ? "hidden" : (result == No_ ? "shown" : "unknown"));
-			return;
-		}
-
-		const String arg = request->arg(F("value"));
-
-		if (arg == "show")
-		{
-			success = Request_ShowHideWeight(No_);
-		}
-		else if (arg == "hide")
-		{
-			success = Request_ShowHideWeight(Yes_);
-		}
-		else
-		{
-			request->send(400, "text/plain", "invalid");
-			return;
-		}
-
-		request->send(200, "text/plain", success ? "ok!" : "fail");
-	});
-
-	server->on("/action/tare", HTTP_POST, [&](AsyncWebServerRequest *request) {
-		const bool success = Request_Tare(0);
-		request->send(200, "text/plain", success == OK_ ? "ok!" : "fail");
-	});
-
-	server->on("/power", HTTP_GET, [&](AsyncWebServerRequest *request) {
-		const bool success = Request_GivePower();
-		request->send(200, "text/plain", success == OK_ ? String(ePowerStatus) + "," + String(eBatteryValue) : "fail");
-	});
-
-	server->on("/weight/get", HTTP_GET, [&](AsyncWebServerRequest *request) {
-		const S32 result = Request_GiveWeight();
-		request->send(200, "text/plain", result != UnDefinedNum_ ? String(result) : "fail");
-	});
-
-	server->on("/receipt", HTTP_GET|HTTP_POST, [&](AsyncWebServerRequest *request) {
-		const bool isTimeout = ((U32)millis() - dataTimeOut) >= 2*validTimeOut_;
-
-		if ((BulkDetected && !isTimeout) || (eMasterStatus == Busy_ || eProcessState == WaitforBulk_))
-		{
-			request->send(503, "text/plain", request->method() != HTTP_HEAD ? "device is busy" : "");
-			return;
-		}
-
-		if (!request->hasArg(F("id")))
-		{
-			request->send(400, "text/plain", "invalid");
-			return;
-		}
-
-		const U32 id = request->arg(F("id")).toInt();
-
-		const U8 result = Request_GiveReceipt(id);
-
-		if (result == result_Success || result == result_Processing)
-		{
-			return StreamBulkDataAsResponse(request);
-		}
-
-		switch (result)
-		{
-			case result_Fail:		request->send(500, "text/plain", "fail");		return;
-			case result_Not_Found:		request->send(404, "text/plain", "not found");		return;
-			case result_Unauthorised: 	request->send(403, "text/plain", "forbidden");		return;
-			case result_NotAcceptable:	request->send(403, "text/plain", "not acceptable");	return;
-		}
-
-		if (result == 0xff) {
-			request->send(500, "text/plain", "device unavailable");
-			return;
-		}
-
-		request->send(500, "text/plain", "result: " + String(result));
-	});
-
-	/*
-	server->on("/report", HTTP_GET, [&](AsyncWebServerRequest *request) {
-		// if ( request->hasArg(F("from"))) && request->hasArg(F("to"))) )
-
-		if ( request->hasArg(F("parm")) )
-		{
-			U32 parm = request->arg(F("parm")).toInt();
-
-			U32 result = Request_GiveReport(parm);
-
-			if ( result == result_Success && strlen(BulkBuffer) > 0 )
-			{
-				request->send(200, "text/plain", BulkBuffer );
-			}
-			else
-			{
-				request->send(200, "text/plain", "result: " + String(result));
-			}
-
-			return;
-		}
-		else if ( request->hasArg(F("fromYear"))) && request->hasArg(F("fromMonth"))) && request->hasArg(F("fromDay"))) && request->hasArg(F("toYear"))) && request->hasArg(F("toMonth"))) && request->hasArg(F("toDay")))  )
-		{
-			U16 fromYear = request->arg(F("fromYear"))).toInt();
-			U8 fromMonth = request->arg(F("fromMonth"))).toInt();
-			U8 fromDay = request->arg(F("fromDay"))).toInt();
-			U16 toYear = request->arg(F("toYear"))).toInt();
-			U8 toMonth = request->arg(F("toMonth"))).toInt();
-			U8 toDay = request->arg(F("toDay"))).toInt();
-
-			if ( isValidDate(fromYear, fromMonth, fromDay) && isValidDate(toYear, toMonth, toDay) )
-			{
-
-				if (fromYear > 1000) fromYear = ShamsiU16toU8(fromYear);
-				if (toYear   > 1000) toYear   = ShamsiU16toU8(toYear);
-
-				U32 result = Request_GiveReport(fromYear, fromMonth, fromDay,  toYear, toMonth, toDay);
-
-				if ( result == result_Success && strlen(BulkBuffer) > 0 )
-				{
-					request->send(200, "text/plain", BulkBuffer );
-				}
-				else
-				{
-					request->send(200, "text/plain", "result: " + String(result));
-				}
-
-				return;
-			}
-		}
-
-		request->send(400, "text/plain", "invalid");
-	});
-	*/
-
-	server->on("/file/cancel", HTTP_GET|HTTP_POST, [&](AsyncWebServerRequest *request) {
-		LogMessageInFile("Cancelling File Receive Operation (terminated = true)");
-
-		Cancel_FileReceiveOperation(true);
-		request->send(200, "text/plain", "canceled");
-	});
-
-	server->on("/file/download", HTTP_HEAD|HTTP_GET|HTTP_POST, [&](AsyncWebServerRequest *request) {
-		if (!request->hasArg(F("filename")))
-		{
-			request->send(400, "text/plain", request->method() != HTTP_HEAD ? "missing `filename` argument" : "");
-			return;
-		}
-
-		const bool isTimeout = ((U32)millis() - dataTimeOut) >= 2*validTimeOut_;
-
-		if (!(BulkDetected && !isTimeout) && (eMasterStatus == Busy_ || eProcessState == WaitforFile_))
-		{
-			LogMessageInFile("Cancelling File Receive Operation (terminated = true)");
-
-			Cancel_FileReceiveOperation(true);
-		}
-
-		if (eMasterStatus == Busy_)
-			WaitForPU_Ready();
-
-		if ((BulkDetected && !isTimeout) || (eMasterStatus == Busy_ || eProcessState == WaitforFile_))
-		{
-			request->send(503, "text/plain", request->method() != HTTP_HEAD ? "device is busy" : "");
-			return;
-		}
-
-		AsyncClient* client = request->client();
-
-		const String filename = request->arg(F("filename"));
-
-		ResourceDateTime = ErrorNum_;
-
-		memset(E_FileName, Null_, sizeof(E_FileName));
-
-		if (request->method() != HTTP_HEAD) Request_GiveFileMetadata(filename.c_str());
-
-		const String basename = String(strlen(E_FileName) != 0 ? E_FileName : "\0");
-
-		U32 total = 0xffffffff, start = 0, end = 0;
-
-		bool is_range = false;
-
-		if (request->method() != HTTP_HEAD && request->hasHeader(F("Range")))
-		{
-			String range = request->getHeader("Range")->value();
-
-			range.toLowerCase();
-
-			if (!range.startsWith("bytes="))
-			{
-				request->send(416, "text/plain", request->method() != HTTP_HEAD ? "unsupported range" : "");
-				return;
-			}
-
-			bool from_end = false;
-
-			range.remove(0, 6);
-
-			if (range.indexOf('-') != -1 && range.length() > 1)
-			{
-				const String startStr = range.substring(0, range.indexOf('-')),
-					       endStr = range.substring(   range.indexOf('-') + 1);
-
-				start = startStr.length() > 0 ? startStr.toInt() : 0;
-				end   =   endStr.length() > 0 ?   endStr.toInt() : 0xffffffff;
-
-				if (startStr.length() == 0 && endStr.length() > 0)
-					from_end = true;
-			}
-
-			if (start > end || range.indexOf('-') == -1 || range.length() < 2)
-			{
-				request->send(416, "text/plain", request->method() != HTTP_HEAD ? "invalid range specified" : "");
-				return;
-			}
-
-			if (Request_GiveFileMetadata(filename.c_str()) == result_Success)
-			{
-				total = FinalDataSize;
-				end = min(total - 1, end);
-
-				if (from_end)
-				{
-					start = total - end;
-					end   = total - 1;
-
-					if (total == 1 && end == 0) start = 0;
-				}
-
-				is_range = true;
-			}
-			else
-			{
-				start = 0;
-				end   = 0;
-
-				is_range = false;
-			}
-
-			if (start >= total)
-			{
-				request->send(416, "text/plain", request->method() != HTTP_HEAD ? "invalid range specified" : "");
-				return;
-			}
-		}
-
-		const U8 result = request->method() == HTTP_HEAD ? Request_GiveFileMetadata(filename.c_str()) : Request_GiveFile(filename.c_str(), start, is_range ? 1 + end - start : 0);
-
-		switch (result)
-		{
-			case result_Success:
-				if (strlen(E_FileName) == 0 || filename.length() == 0)
-				{
-					request->send(500, "text/plain", request->method() != HTTP_HEAD ? "file unavailable" : "");
-					return;
-				}
-				break;
-
-			case result_Not_Found:
-				request->send(404, "text/plain", request->method() != HTTP_HEAD ? "file not found" : "");
-				return;
-
-			case result_NotAcceptable:
-				request->send(403, "text/plain", request->method() != HTTP_HEAD ? "not acceptable" : "");
-				return;
-
-			case result_Fail:
-				request->send(500, "text/plain", request->method() != HTTP_HEAD ? "unable to start file transfer" : "");
-				return;
-
-			case result_Undefined:
-				request->send(504, "text/plain", request->method() != HTTP_HEAD ? "no response from server" : "");
-				return;
-
-			default:
-				request->send(400, "text/plain", request->method() != HTTP_HEAD ? "result: " + String(result) : "");
-				return;
-		}
-
-		AsyncWebServerResponse *response;
-
-		if (request->method() == HTTP_HEAD)
-		{
-			dataTimeOut = 0;
-			response = request->beginResponse(200, "application/octet-stream", "");
-			response->setContentLength(FinalDataSize);
-		}
-		else
-		{
-			dataTimeOut = millis();
-			eMasterStatus = Busy_;
-			onValueUpdate(ESP_Suffix_Status, eMasterStatus);
-
-			response = request->beginResponse("application/octet-stream", CurrentDataSize, [&](uint8_t *writeBuffer, size_t maxWriteLength, size_t totalWritten) -> size_t {
-				U32 writtenLength = 0;
-
-				if (!BulkDetected) {
-					LogMessageInFile("Cancelling File Receive Operation (terminated = true)");
-
-					Cancel_FileReceiveOperation(true);
-					return writtenLength;
-				}
-
-				while (!writtenLength)
-				{
-					SerialPortReceiveProcess();
-
-					while (GetBulkRemain() > 0 && writtenLength < maxWriteLength) {
-						writeBuffer[writtenLength++] = ReadFromBulk();
-						SerialPortReceiveProcess();
-					}
-
-					const bool isTimeout = (U32)(millis() - dataTimeOut) >= 2*validTimeOut_;
-
-					if (CurrentDataSize && BulkTotalRead >= CurrentDataSize) {
-						eOldMasterStatus = 0xff;
-						dataTimeOut = 0;
-						BulkReset(0);
-					}
-
-					else if (isTimeout || BulkOverflow || eProcessState != WaitforFile_) {
-						LogMessageInFile("Cancelling File Receive Operation (terminated = false)");
-
-						Cancel_FileReceiveOperation(false);
-						return writtenLength;
-					}
-
-					else if ((U32)(millis() - dataTimeOut) >= validTimeOut_) break;
-				}
-
-				return writtenLength;
-			});
-
-			client->onPoll([&](void *arg, AsyncClient *client) {
-				SerialPortReceiveProcess();
-
-				const bool isTimeout = (U32)(millis() - dataTimeOut) >= 2*validTimeOut_;
-
-				if (BulkDetected && client->connected() && !isTimeout) return;
-
-				#ifdef DebugTools
-				if (!client->connected()) WriteToDebug("\nClient Disconnected!!!\n");
-				#endif
-
-				LogMessageInFile("Cancelling File Receive Operation (terminated = false)");
-
-				Cancel_FileReceiveOperation(false);
-				if (client->connected()) client->stop();
-			}, NULL);
-
-			request->onDisconnect([&]() {
-				LogMessageInFile("Cancelling File Receive Operation (terminated = true)");
-
-				Cancel_FileReceiveOperation(true);
-				if (BulkOverflow) ws.textAll("msg:5,overflow"); // inform of overflow if `BulkOverflow` was set
-			});
-
-			if (!CurrentDataSize) {
-				// don't send content length as it's unknown
-				// response->sendContentLength(false); // internal call already performed
-			}
-		}
-
-		if (request->method() != HTTP_HEAD && request->hasHeader(F("Range")))
-		{
-			response->setCode(206); // Partial Content
-			response->addHeader("Content-Range", "bytes " + String(start) + "-" + String(end) + "/" + (!total || total == 0xffffffff ? "" : String(total)));
-		}
-
-		if (ResourceDateTime != 0 && ResourceDateTime != ErrorNum_)
-		{
-			// Extract file date and time from ResourceDateTime
-			const U16	file_date = (U16)((ResourceDateTime >> 16) & 0xFFFF),
-					file_time = (U16) (ResourceDateTime        & 0xFFFF);
-
-			tm timeinfo = {
-				// Decode file time
-				.tm_sec   =  (file_time & 0x1F) * 2,		// file_second
-				.tm_min   =  (file_time >>  5)  & 0x3F,		// file_minute
-				.tm_hour  =  (file_time >> 11),			// file_hour
-
-				// Decode file date
-				.tm_mday  =  (file_date       & 0x1F),		// file_day
-				.tm_mon   = ((file_date >> 5) & 0x0F) - 1,	// file_month - 1
-				.tm_year  = ((file_date >> 9) + 1980) - 1900,	// file_year  - 1900
-
-				// Other fields will be calculated by mktime()
-				.tm_wday  = 0,					// day of week
-				.tm_yday  = 0,					// day of year
-
-				.tm_isdst = -1,					// daylight saving time
-			};
-
-			mktime(&timeinfo);
-
-			char buffer[30];
-			// snprintf(buffer, sizeof(buffer), "%s, %02d %s %04d %02d:%02d:%02d GMT",
-			// dayNames[timeinfo.tm_wday], timeinfo.tm_mday, monthNames[timeinfo.tm_mon], timeinfo.tm_year + 1900, timeinfo.tm_hour, timeinfo.tm_min, timeinfo.tm_sec);
-			strftime(buffer, sizeof(buffer), "%a, %d %b %Y %H:%M:%S GMT", &timeinfo);
-
-			response->addHeader("Last-Modified", buffer);
-		}
-
-		if (basename.length() > 0)
-		{
-			strncpy(E_FileName, basename.c_str(), sizeof(E_FileName) - 1);
-			E_FileName[sizeof(E_FileName) - 1] = Null_;
-		}
-
-		response->addHeader("Accept-Ranges", "bytes");
-		response->addHeader("Content-Disposition", "attachment; filename=\"" + String(getBasename(E_FileName)) + "\"");
-		request->send(response);
-	});
-
-	RegisterFirmwareTransferRoutes(server);
-
-	#ifdef DebugTools
-	server->on("/debug/info", HTTP_GET, [&](AsyncWebServerRequest *request) {
-		request->send(200, "text/plain",
-			"Used Size:  " + String(DebugCounter) + "\n"
-			"Total Size: " + String(DEBUG_SIZE) + "\n"
-			"Last Reset: " + ESP.getResetInfo() + "\n"
-		);
-	});
-
-	server->on("/debug/data", HTTP_GET, [&](AsyncWebServerRequest *request) {
-		if (DebugCounter == 0)
-		{
-			request->send(404, "text/plain", "(empty)");
-			return;
-		}
-		request->send(200, "text/plain", DebugData);
-	});
-
-	server->on("/debug/clear", HTTP_GET|HTTP_POST, [&](AsyncWebServerRequest *request) {
-		DebugCounter = 0;
-		DebugLastDirection = 0xff;
-		memset(DebugData, Null_, sizeof(DebugData));
-		request->send(200, "text/plain", "cleared");
-	});
-
-	server->on("/eProcessState", HTTP_GET, [&](AsyncWebServerRequest *request) {
-		request->send(200, "text/plain", "eProcessState = " + String(eProcessState) + "\nMasterStatus = " + String(eMasterStatus));
-	});
-
-	server->on("/eResponseStatus", HTTP_GET, [&](AsyncWebServerRequest *request) {
-		request->send(200, "text/plain", "eResponseSuffix = " + String(eResponseSuffix, 16) + "\neResponseCode = " + String(eResponseCode, 16));
-	});
-
-	server->on("/crash", HTTP_GET, [&](AsyncWebServerRequest *request) {
-		// Crash
-		int *p = (int*)0x00000000; *p = 0;
-		// Divide by zero
-		int a = 1, b = 0; a = a / b;
-		// Starve WDT
-		while (1) { }
-	});
-	#endif
-
-	server->on("/datetime/get", HTTP_GET, [&](AsyncWebServerRequest *request) {
-		const bool success = ReadEPfromPU_DateTime();
-		eDateTimeReady = false;
-
-		if (success != OK_)
-		{
-			request->send(200, "text/plain", "fail");
-			return;
-		}
-
-		AsyncResponseStream *response = request->beginResponseStream("text/plain");
-		response->printf("%04d/%02d/%02d %02d:%02d:%02d", year, month, day, hour, minute, second);
-		request->send(response);
-	});
-
-	server->on("/datetime/set", HTTP_POST, [&](AsyncWebServerRequest *request) {
-		if (!request->hasArg(F("val")))
-		{
-			request->send(400, "text/plain", "missing `val` argument");
-			return;
-		}
-
-		const String arg = request->arg(F("val"));
-
-		if (!parseDateTime(arg, year, month, day, hour, minute, second))
-		{
-			request->send(400, "text/plain", "invalid date time");
-			return;
-		}
-
-		const bool success = WriteEPtoPU_DateTime();
-
-		request->send(200, "text/plain", success == OK_ ? "ok!" : "fail");
-	});
-
-	#ifdef DebugTools
-	server->on("/datetime/parse", HTTP_POST, [&](AsyncWebServerRequest *request) {
-		if (!request->hasArg(F("val")))
-		{
-			request->send(400, "text/plain", "missing `val` argument");
-			return;
-		}
-
-		const String arg = request->arg(F("val"));
-
-		TimeStamp ts;
-
-		if (!parseDateTime(arg, ts))
-		{
-			request->send(400, "text/plain", "invalid date time");
-			return;
-		}
-
-		request->send(200, "text/plain", ts.toString() + "\n" +
-			"epoch: " + String(ts.toEpoch()) + "\n");
-	});
-
-	server->on("/datetime/active", HTTP_GET, [&](AsyncWebServerRequest *request) {
-		TimeStamp ts = PU_DateTime.adjusted();
-
-		if (!ts.isValid())
-		{
-			request->send(500, "text/plain", "invalid date time");
-			return;
-		}
-
-		request->send(200, "text/plain", ts.toString() + "\n" + "epoch: " + String(ts.toEpoch()) + "\n");
-	});
-	#endif
-
-	/*
-	server->on("/ntp/get", HTTP_GET, [&](AsyncWebServerRequest *request) {
-		if (!timeClient.forceUpdate())
-		{
-			request->send(500, "text/plain", "failed to retrieve ntp time");
-			return;
-		}
-
-		if (!timeClient.isTimeSet())
-		{
-			request->send(500, "text/plain", "ntp time not set yet");
-			return;
-		}
-
-		// time_t epochTime = timeClient.getEpochTime();
-		// struct tm *ptm = gmtime((time_t*) &epochTime);
-
-		// hour == timeClient.getHours()
-		// minute == timeClient.getMinutes()
-
-		// https://github.com/SensorsIot/SNTPtime/blob/master/SNTP.cpp
-		// https://github.com/esp8266/Arduino/blob/master/libraries/esp8266/examples/NTP-TZ-DST/NTP-TZ-DST.ino
-
-		request->send(200, "text/plain", String(timeClient.getFormattedTime()));
-	});
-	*/
-
-	server->on("/wifi/signal", HTTP_GET, [&](AsyncWebServerRequest *request) {
-		const S8 rssi = wifi_station_get_rssi();
-
-		String str = "Invalid";
-
-		if (rssi != 31)
-		{
-			if (rssi <= -110) str = "No signal"; else
-			if (rssi <= -80)  str = "Bad";       else
-			if (rssi <= -70)  str = "Low";       else
-			if (rssi <= -60)  str = "Normal";    else
-			if (rssi <= -50)  str = "Good";      else
-			if (rssi <= -40)  str = "Excellent"; else
-			str = "UnDefined";
-		}
-
-		request->send(200, "text/plain", String(rssi) + "\n" + str);
-	});
-
-	server->on("/wifi/country", HTTP_GET, [&](AsyncWebServerRequest *request) {
-		wifi_country_t country;
-		memset(country.cc, Null_, sizeof(country.cc));
-		wifi_get_country(&country); country.cc[2] = Null_;
-		request->send(
-			200,
-			"text/plain",
-			"country: " +
-				(isprint(country.cc[0]) ? String(country.cc) : String("(unknown)")) +
-				"\n");
-	});
-
-	server->on("/wifi/status", HTTP_GET, [&](AsyncWebServerRequest *request) {
-		request->send(200, "text/plain",
-			"ap status: " + String(getAPStatus()) + "\n"
-			"st status: " + String(getStationStatus()) + "\n"
-		);
-	});
-
-	server->on("/config/ap", HTTP_GET, [&](AsyncWebServerRequest *request) {
-		bool result = true;
-
-		struct softap_config config;
-		result &= wifi_softap_get_config(&config);
-
-		struct ip_info ip;
-		result &= wifi_get_ip_info(SOFTAP_IF, &ip);
-
-		if (!result)
-		{
-			request->send(200, "text/plain", "fail");
-			return;
-		}
-
-		request->send(200, "text/plain",
-			"ssid: " + String((C8*)config.ssid) + "\n"
-#if FW_EXPOSE_WIFI_CREDENTIALS
-			"pass: " + String((C8*)config.password) + "\n"
-#else
-			"pass: (redacted)\n"
-#endif
-			"ip: " + IPAddress(ip.ip.addr).toString() + "\n"
-			"netmask: " + IPAddress(ip.netmask.addr).toString() + "\n"
-		);
-	});
-
-	server->on("/config/st", HTTP_GET, [&](AsyncWebServerRequest *request) {
-		bool result = true;
-
-		struct station_config config;
-		result &= wifi_station_get_config(&config);
-
-		struct ip_info ip;
-		result &= wifi_get_ip_info(STATION_IF, &ip);
-
-		auto dns1 = dns_getserver(0),
-		     dns2 = dns_getserver(1);
-
-		if (!result)
-		{
-			request->send(200, "text/plain", "fail");
-			return;
-		}
-
-		request->send(200, "text/plain",
-			"ssid: " + String((C8*)config.ssid) + "\n"
-#if FW_EXPOSE_WIFI_CREDENTIALS
-			"pass: " + String((C8*)config.password) + "\n"
-#else
-			"pass: (redacted)\n"
-#endif
-			"dhcp: " + String(wifi_station_dhcpc_status() == DHCP_STARTED ? "enabled" : "disabled") + "\n"
-			"ip: " + IPAddress(ip.ip.addr).toString() + "\n"
-			"netmask: " + IPAddress(ip.netmask.addr).toString() + "\n"
-			"gw: " + IPAddress(ip.gw.addr).toString() + "\n"
-			"dns: " + IPAddress(dns1).toString() + ", " + IPAddress(dns2).toString() + "\n"
-		);
-	});
-
-	server->on("/hostname/check", HTTP_GET|HTTP_POST, [&](AsyncWebServerRequest *request) {
-		if (!request->hasArg(F("value")))
-		{
-			request->send(400, "text/plain", "missing `value` argument");
-			return;
-		}
-
-		const String arg = request->arg(F("value"));
-
-		const C8* hostname = arg.c_str();
-
-		if (!isValidHostName(hostname))
-		{
-			request->send(400, "text/plain", "invalid hostname provided");
-			return;
-		}
-
-		IPAddress ip;
-
-		const bool success = WiFi.hostByName(hostname, ip);
-
-		if (success != OK_)
-		{
-			request->send(400, "text/plain", "hostname not found");
-		}
-
-		request->send(200, "text/plain", ip.toString());
-	});
-
-	#ifdef DebugTools
-	// server->on("/login", HTTP_POST, [&](AsyncWebServerRequest *request) {
-	// 	LoginHandler::handleLogin(request);
-	// });
-
-	server->on("/auth_dump", HTTP_ANY, [&](AsyncWebServerRequest *request) {
-		String result = "";
-
-		const char* attributes[] = {"username", "password", "token", "session_id"};
-
-		for (const char* attr : attributes) {
-			if (request->hasAttribute(attr)) {
-				result += String(attr) + ": " + String(request->getAttribute(attr)) + "\n";
-			}
-		}
-
-		request->send(200, "text/plain", result);
-	});
-
-	server->on("/sessions_dump", HTTP_ANY, [&](AsyncWebServerRequest *request) {
-		String result = "";
-
-		for (unsigned int i = 0; i < count_of(sessions); i++)
-		{
-			if (sessions[i].accessLevel != UnknownLevel_) {
-				result +=
-					"Token: " + convertToHexString(sessions[i].authToken, sizeof(sessions[i].authToken)) + "\n"
-					"Level: " + String(sessions[i].accessLevel) + "\n"
-					"Is Logged In: " + String(sessions[i].isLoggedIn ? "yes" : "no") + "\n"
-					"Last Active: " + String(sessions[i].lastActive) + "\n"
-					"----\n";
-			}
-		}
-
-		request->send(200, "text/plain", result);
-	});
-
-	server->on("/random", HTTP_GET, [&](AsyncWebServerRequest *request) {
-		char token_bytes[TOKEN_LENGTH / 2];
-
-		// fill token_bytes with random data
-		for (size_t i = 0; i < sizeof(token_bytes);) {
-			// add 4 bytes from RANDOM_REG32 to token_bytes
-			const uint32_t randomValue = ESP.random();
-			memcpy(token_bytes + i, &randomValue, min(sizeof(randomValue), sizeof(token_bytes) - i));
-			i += min(sizeof(randomValue), sizeof(token_bytes) - i);
-		}
-
-		request->send(200, "text/plain", convertToHexString(token_bytes, sizeof(token_bytes)));
-	});
-	#endif
-
-	server->on("/username", HTTP_GET, [&](AsyncWebServerRequest *request) {
-		if (eMasterStatus == Busy_)
-		{
-			request->send(503, "text/plain", "device is busy");
-			return;
-		}
-
-		const bool result = ReadEPfromPU_Str(ESP_Suffix_UserName) && ReadEPfromPU_Num(ESP_Suffix_AccessLevel) && ReadEPfromPU_Num(ESP_Suffix_IsExecutable);
-
-		if (result != OK_)
-		{
-			request->send(400, "text/plain", "fail");
-			return;
-		}
-
-		const bool isUserNameSet = strlen(E_UserName) > 0 && strcmp(E_UserName, "--") != 0;
-
-		// const bool noAccess = !AuthenticationHandler::hasAccess(E_AccessLevel);
-
-		request->send(200, "text/plain", (isUserNameSet ? urlEncode(String(E_UserName)) : "--") + "\n" + String(E_AccessLevel) + "\n" + String(IsExecutable));
-	});
-
-	server->on("/lang", HTTP_GET, [&](AsyncWebServerRequest *request) {
-		request->send(200, "text/plain", E_SystemLanguage == result_Undefined ? "fail" : String(E_SystemLanguage));
-	});
-
-	server->on("/lang", HTTP_POST, [&](AsyncWebServerRequest *request) {
-		if (!request->hasArg(F("lang")))
-		{
-			request->send(400, "text/plain", "missing `lang` argument");
-			return;
-		}
-
-		const String arg = request->arg(F("lang"));
-
-		const C8 lang = arg.charAt(0);
-
-		if (lang != 'E' && lang != 'F' && lang != 'A' && lang != 'R')
-		{
-			request->send(400, "text/plain", "invalid lang");
-			return;
-		}
-
-		const bool result = Request_SetSystemLanguage(lang);
-
-		request->send(200, "text/plain", result == OK_ ? "ok!" : "fail");
-	});
-
-	server->on("/pu", HTTP_GET, [&](AsyncWebServerRequest *request) {
-		bool result = NotOK_;
-
-		eMasterStatus = Request_GivePUStatus();
-
-		if (eMasterStatus == Ready_ || eMasterStatus == Booting_)
-		{
-			if (E_SerialNumber >= UnDefinedNum_ || E_SystemLanguage == result_Undefined || eMasterStatus == Booting_)
-			{
-				E_SerialNumber = UnDefinedNum_;
-				result = Request_GiveBasicData();
-			}
-			else
-			{
-				result = OK_;
-			}
-
-			if (strnlen(E_MainVersion, sizeof(E_MainVersion)) == 0)
-				ReadEPfromPU_Str(ESP_Suffix_MainVersion);
-		}
-
-		if (result != OK_ && eMasterStatus == Ready_)
-		{
-			eMasterStatus = Busy_;
-			E_SerialNumber = UnDefinedNum_;
-			ReadEPfromPU_Num(ESP_Suffix_SerialNumber);
-			onValueUpdate(ESP_Suffix_Status, eMasterStatus);
-		}
-
-		request->send(200, "text/plain",
-			(eMasterStatus == Ready_ ? String("Ready") : (eMasterStatus == Booting_ ? String("Booting") : (eMasterStatus == Busy_ ? String("Busy") : String("Unknown")))) + "\n" +
-			(E_SerialNumber >= UnDefinedNum_ ? String("fail") : String(E_SerialNumber)) + "\n" +
-			(E_MainVersion));
-	});
-
-	server->on("/pu_reboot", HTTP_GET|HTTP_POST, [&](AsyncWebServerRequest *request) {
-		const U8 result = Request_RebootPU();
-
-		switch (result)
-		{
-			case result_Fail:		request->send(500, "text/plain", "fail");		return;
-			case result_Success:		request->send(200, "text/plain", "ok!");		return;
-			case result_Unauthorised: 	request->send(403, "text/plain", "forbidden");		return;
-			case result_NotAcceptable:	request->send(403, "text/plain", "not acceptable");	return;
-		}
-
-		if (result == 0xff) {
-			request->send(500, "text/plain", "device unavailable");
-			return;
-		}
-
-		request->send(500, "text/plain", "result: " + String(result));
-	});
-
-	server->on("/pu_reset", HTTP_GET|HTTP_POST, [&](AsyncWebServerRequest *request) {
-		digitalWrite(MRST, LOW);
-		pinMode(MRST, OUTPUT);
-		delay(100);
-		pinMode(MRST, INPUT);
-		digitalWrite(MRST, HIGH);
-
-		request->send(500, "text/plain", "ok!");
-	});
-
-	server->on("/is_exec", HTTP_GET, [&](AsyncWebServerRequest *request) {
-		const bool result = ReadEPfromPU_Num(ESP_Suffix_IsExecutable);
-		request->send(200, "text/plain", result == OK_ ? String(IsExecutable) : "fail");
-	});
-
-	server->on("/page_id", HTTP_GET, [&](AsyncWebServerRequest *request) {
-		const bool result = ReadEPfromPU_Num(ESP_Suffix_IDIndex);
-		request->send(200, "text/plain", result == OK_ ? String(E_IDIndex) : "fail");
-	});
-
-	server->on("/page_goto", HTTP_POST, [&](AsyncWebServerRequest *request) {
-		if (!request->hasArg(F("pu_id")))
-		{
-			request->send(400, "text/plain", "missing `page` argument");
-			return;
-		}
-
-		const U32 id = request->arg(F("pu_id")).toInt();
-
-		const bool result = Request_GoToChart(id);
-		request->send(200, "text/plain", result == OK_ ? "ok!" : "fail");
-	});
-
-	server->on("/update/info", HTTP_GET, [&](AsyncWebServerRequest *request) {
-		if (!FirmwareTransferAuthorize(request)) return;
-
-		String response;
-		response.reserve(256);
-		response += "{\"product\":\"" FW_PRODUCT_ID "\",";
-		response += "\"name\":\"" FW_PRODUCT_NAME "\",";
-		response += "\"model\":\"" FW_PRODUCT_MODEL_NAME "\",";
-		response += "\"hash\":\"" + String(ESP.getSketchMD5()) + "\",";
-		response += "\"size\":" + String(ESP.getSketchSize()) + ",";
-		response += "\"free\":" + String(ESP.getFreeSketchSpace()) + ",";
-#if FW_ENABLE_FIRMWARE_DOWNLOAD
-		response += "\"download\":\"/firmware/download\",";
-#else
-		response += "\"download\":null,";
-#endif
-		response += "\"date\":\"" __DATE__ " " __TIME__ "\"}";
-		request->send(200, "application/json", response);
-	});
-
-	server->on("/info", HTTP_GET, [&](AsyncWebServerRequest *request) {
-		request->send(200, "text/plain",
-			"product: " FW_PRODUCT_ID "\n"
-			"product name: " FW_PRODUCT_NAME "\n"
-			"model: " FW_PRODUCT_MODEL_NAME "\n"
-			"hostname: " + String(WiFi.hostname()) + "\n"
-			"wifi version: " + String(ESP.getFullVersion()) + "/WebServer:" ASYNCWEBSERVER_VERSION + "\n"
-			"esp chip id: " + String(ESP.getChipId(), HEX) + "\n"
-			"flash chip id: " + String(ESP.getFlashChipId(), HEX) + "\n"
-			"firmware hash: " + String(ESP.getSketchMD5()) + (!firmwareIsValid ? " (CORRUPTED!)" : "") + "\n"
-			"protocol rev.: " + String(ESP_ProtocolRevision_) + (RevisionMatch ? "" : " (no match)") + "\n"
-			"st mac: " + WiFi.macAddress() + "\n"
-			"ap mac: " + WiFi.softAPmacAddress() + "\n"
-			"client ip: " + request->client()->remoteIP().toString() + "\n"
-			"flash size: " + humanReadableBytes(ESP.getFlashChipSize()) + (ESP.getFlashChipSize() != ESP.getFlashChipRealSize() ? " (real: " + humanReadableBytes(ESP.getFlashChipRealSize()) + ")" : "") + "\n"
-			// "flash speed: " + String(ESP.getFlashChipSpeed() / 1000000) + " MHz\n" "flash mode: " + String(ESP.getFlashChipMode()) + "\n"
-			"program usage: " + String((ESP.getSketchSize() * 100) / (ESP.getSketchSize() + ESP.getFreeSketchSpace())) + "%\n"
-			"settings hash: " + String(flashSettings.crc32, HEX) + (!settingsError ? "" : ", status: " + String(settingsError)) + "\n"
-			"heap memory: " + String(ESP.getFreeHeap()) + "\n"
-			#ifdef DebugTools
-			"debug tools: enabled\n"
-			"debug buffer: " + String(DebugCounter) + " of " + String(DEBUG_SIZE) + " bytes\n"
-			#endif
-			"build: " __DATE__ " " __TIME__ " by " BUILD_USERNAME "@" BUILD_HOSTNAME "\n"
-			"uptime: " + getFormattedUptime(millis() / 1000) + "\n"
-			"\n"
-		);
-	});
-
-	// Route for root index / web page
-	server->on("/", HTTP_GET, [&](AsyncWebServerRequest *request) {
-		request->send(200, "text/plain", index_content);
-		// request->send_P(200, "text/plain", index_content, processor);
-		// request->send(LittleFS, "/index.html", "text/html");
-	});
-
-	// server->serveStatic("/", LittleFS, "/"); // .setDefaultFile("index.html")
-
-	// SPIFFS.begin();
-	// LittleFS.begin();
-
-	server->addMiddleware(&cors);
-	cors.setOrigin("*");
-	cors.setMethods("GET, POST, OPTIONS");
-	cors.setHeaders("*"); // "Content-Type, Authorization, X-Requested-With"
-	cors.setMaxAge(600);
-
+	DefaultHeaders::Instance().addHeader(
+		"Access-Control-Allow-Methods",
+		"GET, HEAD, POST, SUBSCRIBE, UNSUBSCRIBE, OPTIONS"
+	);
+	DefaultHeaders::Instance().addHeader(
+		"Access-Control-Allow-Headers",
+		"Authorization, Content-Type, Range, If-None-Match"
+	);
+	DefaultHeaders::Instance().addHeader(
+		"Access-Control-Expose-Headers",
+		"Content-Length, Content-Range, Content-MD5, Digest, ETag, "
+			"X-Firmware-MD5, X-Firmware-Size, X-Product-ID"
+	);
+	DefaultHeaders::Instance().addHeader("Access-Control-Allow-Origin", "*");
 	DefaultHeaders::Instance().addHeader("Cache-Control", "no-cache");
 	DefaultHeaders::Instance().addHeader("Server", FW_HTTP_SERVER_NAME);
 
-	server->addHandler(&loginHandler);
-	server->addMiddlewares({&authMiddleware, &authzMiddleware});
-
-	// server->catchAllHandler().skipServerMiddlewares();
-
-	auto catchAllHandler = &server->catchAllHandler();
-
-	catchAllHandler->skipServerMiddlewares(); // skip authorization on non-existing routes
-
+	AsyncOTA.begin(server);
 	server->begin();
 
-	Telnet_Setup();
+	ShellInitialize(
+		SerialShellSession,
+		ShellTransport_Serial,
+		SerialShellWrite
+	);
+	ShellClearScreen(SerialShellSession);
+	String_ToShell(
+		SerialShellSession,
+		ansi.setFG(ANSI_BRIGHT_GREEN).c_str()
+	);
+	const String welcome = "Welcome to " + String(WiFi.hostname()) + "!";
+	String_NewLine_ToShell(SerialShellSession, welcome.c_str());
+	String_ToShell(SerialShellSession, ansi.reset().c_str());
+	ShellNewPrompt(SerialShellSession, false);
 
-	#ifdef ShellOnSerial
-	SerialShell_Begin();
-	initStatus = true;
-	return;
-	#endif
-
-	#ifdef DebugTools
-	#ifdef ShellOnSerial
-	WriteToDebug("(ShellOnSerial enabled)\n");
-	#endif
-	#ifdef DebugOnSerial
-	WriteToDebug("(DebugOnSerial enabled)\n");
-	#endif
-	#endif
-
-	delay(250); // wait for PU master to assume that the ESP boot has finished (200ms)
-
-	if (InitializeUARTService())
-	{
-		initStatus = true;
-	}
-
-	oldNetStatus = 0xff;
+	playMelody(startupMelody);
 }
 
-void wifi_handle_event_cb(System_Event_t *evt)
-{
-	switch (evt->event)
-	{
-		case EVENT_OPMODE_CHANGED:
-			os_printf("opmode changed: %d -> %d\n",
-				evt->event_info.opmode_changed.old_opmode,
-				evt->event_info.opmode_changed.new_opmode);
-			WriteEPtoPU_Num(ESP_Suffix_NetFlags);
-			break;
-
-		// We have connected to an access point.
+void wifi_handle_event_cb(System_Event_t *event) {
+	switch (event->event) {
 		case EVENT_STAMODE_CONNECTED:
-			os_printf("connected to ssid %s, channel: %d, bssid: " MACSTR "\n",
-				evt->event_info.connected.ssid,
-				evt->event_info.connected.channel,
-				MAC2STR(evt->event_info.connected.bssid));
 			isDHCPTimeout = false;
-			memcpy(BSSID, evt->event_info.connected.bssid, sizeof(BSSID));
-			WriteEPtoPU_Num(ESP_Suffix_DHCP_Status);
+			memcpy(
+				BSSID,
+				event->event_info.connected.bssid,
+				sizeof(BSSID)
+			);
 			break;
 
-		// We have disconnected or been disconnected from an access point.
 		case EVENT_STAMODE_DISCONNECTED:
-			os_printf("disconnected from ssid %s, reason: %d\n",
-				evt->event_info.disconnected.ssid,
-				evt->event_info.disconnected.reason);
-			char ssid[33];
-			memset(ssid, Null_, sizeof(ssid));
-			memcpy(ssid, evt->event_info.disconnected.ssid, evt->event_info.disconnected.ssid_len);
 			memset(BSSID, Null_, sizeof(BSSID));
-			WriteEPtoPU_Num(ESP_Suffix_NetStatus);
 			break;
 
-		// The authentication information at the access point has changed.
-		case EVENT_STAMODE_AUTHMODE_CHANGE:
-			os_printf("sta auth mode changed: %d -> %d\n",
-				evt->event_info.auth_change.old_mode,
-				evt->event_info.auth_change.new_mode);
-			break;
-
-		// We have been allocated an IP address.
 		case EVENT_STAMODE_GOT_IP:
-			os_printf("got sta ip: " IPSTR ", netmask: " IPSTR ", gw: " IPSTR "\n",
-				IP2STR(&evt->event_info.got_ip.ip),
-				IP2STR(&evt->event_info.got_ip.mask),
-				IP2STR(&evt->event_info.got_ip.gw));
-
 			isDHCPTimeout = false;
-			WriteEPtoPU_Num(ESP_Suffix_DHCP_Status);
-
-			WriteEPtoPU_Num(ESP_Suffix_Station_IP_Addr);
-			WriteEPtoPU_Num(ESP_Suffix_Station_SubnetMask);
-			WriteEPtoPU_Num(ESP_Suffix_Station_GateWay);
-
-			WriteEPtoPU_Num(ESP_Suffix_Station_DNS_Addr1);
-			WriteEPtoPU_Num(ESP_Suffix_Station_DNS_Addr2);
 			break;
 
 		case EVENT_STAMODE_DHCP_TIMEOUT:
-			os_printf("dhcp timeout\n");
 			isDHCPTimeout = true;
-			// Request_SendMessage_ToPU("DHCP Timeout!", 0, 0, ID_ErrorIcon_);
-			// wifi_station_dhcpc_stop();
-			// WriteEPtoPU_Num(ESP_Suffix_NetFlags);
-			// WriteEPtoPU_Num(ESP_Suffix_DHCP_Status);
-			break;
-
-		case EVENT_SOFTAPMODE_STACONNECTED:
-			os_printf("AP: new device joined: " MACSTR ", AID = %d\n",
-				MAC2STR(evt->event_info.sta_connected.mac),
-				evt->event_info.sta_connected.aid);
-			WriteEPtoPU_Num(ESP_Suffix_AP_DevicesConnected);
-			break;
-
-		case EVENT_SOFTAPMODE_STADISCONNECTED:
-			os_printf("AP: device left: " MACSTR ", AID = %d\n",
-				MAC2STR(evt->event_info.sta_disconnected.mac),
-				evt->event_info.sta_disconnected.aid);
-			WriteEPtoPU_Num(ESP_Suffix_AP_DevicesConnected);
-			break;
-
-		case EVENT_SOFTAPMODE_PROBEREQRECVED:
-			os_printf("AP: probe request from station " MACSTR ", rssi = %d\n",
-				MAC2STR(evt->event_info.ap_probereqrecved.mac), evt->event_info.ap_probereqrecved.rssi);
-			break;
-
-		case EVENT_SOFTAPMODE_DISTRIBUTE_STA_IP:
-			os_printf("AP: device: " MACSTR " received ip: " IPSTR "\n",
-				MAC2STR(evt->event_info.distribute_sta_ip.mac),
-				IP2STR(&evt->event_info.distribute_sta_ip.ip));
 			break;
 
 		default:
-			os_printf("Wifi: unexpected event %d\n", evt->event);
 			break;
 	}
 
-	SendNetStatus_ToPU();
-
-	// ServiceEvent(evt);
+	ws.printfAll("network:%u", getStationStatus());
 }
 
-U8   getDHCPStatus()
-{
-	// 0: Disabled / 1: Acquiring… / 2: OK / 3: Timeout (Fail)     / 0xff : Undefined
-
-	if (isDHCPTimeout)
-	{
-		return 3;
-	}
+U8 getDHCPStatus() {
+	if (isDHCPTimeout) return 3;
 
 	const dhcp_status status = wifi_station_dhcpc_status();
+	if (status == DHCP_STOPPED) return 0;
 
-	if (status == dhcp_status::DHCP_STOPPED)
-	{
-		return 0;
+	if (wifi_station_get_connect_status() == STATION_GOT_IP) {
+		struct ip_info station = {};
+		wifi_get_ip_info(STATION_IF, &station);
+		if (station.ip.addr != 0 && station.ip.addr != UINT32_MAX) return 2;
 	}
 
-	const station_status_t wifi_status = wifi_station_get_connect_status();
-
-	if (wifi_status == station_status_t::STATION_GOT_IP)
-	{
-		struct ip_info sta;
-		wifi_get_ip_info(STATION_IF, &sta);
-
-		if (sta.ip.addr != 0 && sta.ip.addr != 0xffffffff)
-		{
-			return 2;
-		}
-	}
-
-	if (status == dhcp_status::DHCP_STARTED)
-	{
-		return 1;
-	}
-
-	return 0xff;
+	return status == DHCP_STARTED ? 1 : 0xff;
 }
 
-U32  getMacAddress(U8 interface, bool part)
-{
-	U8 mac[6];
-	wifi_get_macaddr(interface, mac);
-	return part == SecondPart_ ? PackU32(0, mac[5], mac[4], mac[3]) : PackU32(0, mac[2], mac[1], mac[0]);
-}
-
-bool setNetFlags(U8 NetFlags)
-{
+bool setNetFlags(U8 flags) {
 	bool success = true;
+	U8 mode = wifi_get_opmode();
 
-	// bits:  0: STA Enabled | 1: AP Enabled | 2: DHCP Enabled | 3:  | 4:
+	if (BitIsSet(flags, 0)) SetMode(mode, WIFI_STA);
+	else ClearMode(mode, WIFI_STA);
 
-	U8 wifi_mode = wifi_get_opmode();
+	if (BitIsSet(flags, 1)) SetMode(mode, WIFI_AP);
+	else ClearMode(mode, WIFI_AP);
 
-	if (BitIsSet(NetFlags, 0))
-		SetMode  (wifi_mode, WIFI_STA);
-	else	ClearMode(wifi_mode, WIFI_STA);
+	success = WiFi.mode(static_cast<WiFiMode_t>(mode));
 
-	if (BitIsSet(NetFlags, 1))
-		SetMode  (wifi_mode, WIFI_AP);
-	else	ClearMode(wifi_mode, WIFI_AP);
-
-	// success &= WiFi.enableSTA( BitIsSet(NetFlags, 0) );
-	// success &= WiFi.enableAP ( BitIsSet(NetFlags, 1) );
-
-	success &= WiFi.mode((WiFiMode_t) wifi_mode); // WIFI_AP_STA
-
-	const bool sta_enabled = (wifi_mode & WIFI_STA),
-		   ap_enabled  = (wifi_mode & WIFI_AP);
-
-	if (sta_enabled)
-	{
+	if ((mode & WIFI_STA) != 0) {
 		isDHCPTimeout = false;
-
-		if (BitIsSet(NetFlags, 2))
-			success &= wifi_station_dhcpc_start();
-		else	success &= wifi_station_dhcpc_stop();
+		if (BitIsSet(flags, 2)) success &= wifi_station_dhcpc_start();
+		else success &= wifi_station_dhcpc_stop();
 	}
 
-	if (ap_enabled) { }
-
-	flashSettings.net_flags = NetFlags;
-
+	flashSettings.net_flags = flags;
 	return success;
 }
 
-U32  getNetFlags()
-{
-	U8 NetFlags = 0;
-
-	// bits:  0: STA Enabled | 1: AP Enabled | 2: DHCP Enabled | 3:  | 4:
-
-	U8 wifi_mode = wifi_get_opmode();
-
-	if (ModeIsSet(wifi_mode, WIFI_STA))
-		SetBit  (NetFlags, 0);
-	else	ClearBit(NetFlags, 0);
-
-	if (ModeIsSet(wifi_mode, WIFI_AP))
-		SetBit  (NetFlags, 1);
-	else	ClearBit(NetFlags, 1);
-
-	switch (wifi_station_dhcpc_status())
-	{
-		case DHCP_STARTED: SetBit  (NetFlags, 2); break;
-		case DHCP_STOPPED: ClearBit(NetFlags, 2); break;
-	}
-
-	return NetFlags;
-}
-
-U8   getAPStatus()
-{
+U32 getNetFlags() {
+	U8 flags = 0;
 	const U8 mode = wifi_get_opmode();
 
-	if ( (mode & WIFI_AP) != 0 )
-		return NetStatus_OK_;
-
-	return NetStatus_Disconnected_;
+	if (ModeIsSet(mode, WIFI_STA)) SetBit(flags, 0);
+	if (ModeIsSet(mode, WIFI_AP)) SetBit(flags, 1);
+	if (wifi_station_dhcpc_status() == DHCP_STARTED) SetBit(flags, 2);
+	return flags;
 }
 
-U8   getStationStatus()
-{
-	const station_status_t status = wifi_station_get_connect_status();
-
-	switch (status)
-	{
-		case STATION_GOT_IP:		return NetStatus_OK_;			break;	// WL_CONNECTED
-		case STATION_CONNECTING:	return NetStatus_Connecting_;		break;	// WL_CONNECTED
-		case STATION_WRONG_PASSWORD:	return NetStatus_WrongPassword_;	break;	// WL_WRONG_PASSWORD;
-		case STATION_NO_AP_FOUND:	return NetStatus_NotFound_;		break;	// WL_NO_SSID_AVAIL;
-		case STATION_CONNECT_FAIL:	return NetStatus_ConnectFail_;		break;	// WL_CONNECT_FAILED;
-		case STATION_IDLE:		return NetStatus_Idle_;			break;	// WL_IDLE_STATUS;
-		default:			return NetStatus_Disconnected_;		break;	// WL_DISCONNECTED
-	}
-
-	return NetStatus_UnDefined_;
+U8 getAPStatus() {
+	return (wifi_get_opmode() & WIFI_AP) != 0
+		? NetStatus_OK_
+		: NetStatus_Disconnected_;
 }
 
-void onDateTimeReceived()
-{
-	// https://github.com/esp8266/Arduino/blob/master/libraries/esp8266/examples/RTCUserMemory/RTCUserMemory.ino
-	// |<------system data (256 bytes)------->|<-----------------user data (512 bytes)--------------->|
-	// OTA takes the first 128 bytes of the USER area.
-	// if(!ESP.rtcUserMemoryRead(RTC_USER_DATA_ADDR, &data, sizeof(data))) {}
-	// if(!ESP.rtcUserMemoryWrite(RTC_USER_DATA_ADDR, &data, sizeof(data))) {}
-	// The offset is measured in blocks of 4 bytes and can range from 0 to 127 blocks (total size of RTC memory is 512 bytes).
-	// The data should be 4-byte aligned.
-	// Data stored in the first 32 blocks will be lost after performing an OTA update, because they are used by the Core internals.
-	// TODO: Implement RTC memory for storing device date/time
-
-	PU_DateTime.set(year, month, day, hour, minute, second);
-}
-
-void onDateTimeSent()
-{
-	PU_DateTime.set(year, month, day, hour, minute, second);
-	eDateTimeReady = true;
-}
-
-void onValueUpdate(U8 Suffix, U32 Value)
-{
-	switch (Suffix)
-	{
-		case ESP_Suffix_Status:
-			lastMasterStatus = Value;
-			ws.printfAll("status:%u", (U8)Value);
-			break;
-
-		case ESP_Suffix_HostName:
-			WiFi.setHostname(flashSettings.hostname);
-			MDNS.setHostname(flashSettings.hostname);
-			NBNS.begin(flashSettings.hostname);
-			LLMNR.begin(flashSettings.hostname);
-			SSDP.setName(flashSettings.hostname);
-			ws.printfAll("host:%s", flashSettings.hostname);
-			break;
-
-		case ESP_Suffix_SerialNumber:
-			ws.printfAll("SN:%lu", Value);
-			SSDP.setSerialNumber(E_SerialNumber);
-			break;
-
-		case ESP_Suffix_IDIndex:
-			ws.printfAll("page:%u", (U8)Value);
-			break;
-
-		case ESP_Suffix_UserName:
-			ws.printfAll("user:%s", urlEncode(String(E_UserName)).c_str());
-			break;
-
-		case ESP_Suffix_AccessLevel:
-			ws.printfAll("level:%u", (U8)Value);
-			break;
-
-		case ESP_Suffix_SystemLanguage:
-			ws.printfAll("lang:%c", (C8)E_SystemLanguage);
-			break;
-
-		case ESP_Suffix_IsExecutable:
-			ws.printfAll("is_exec:%u", (U8)Value);
-			break;
-
-		case ESP_Suffix_DateTimeInfo:
-			ws.printfAll("%04d/%02d/%02d %02d:%02d:%02d", year, month, day, hour, minute, second);
-			break;
-
-		case ESP_Suffix_HideWeigh:
-			ws.printfAll("hidden:%u", (U8)Value);
-			break;
-
-		case ESP_Suffix_Weigh:
-			lastWeightReceived = millis();
-			lastWsWeightValue = (S32)Value;
-			lastWeightSent = millis();
-			ws.textAll(Value == UnDefinedNum_ ? "off" : String((S32)Value));
-			break;
-	}
-}
-
-void onResponseReceived(U8 Prefix, U8 Suffix, U16 Response)
-{
-	switch (Prefix)
-	{
-		case ESP_Prefix_Request:
-			switch (Suffix)
-			{
-				case ESP_Suffix_DateTimeInfo:
-					if (Response != result_Success)
-						break;
-					onDateTimeSent();
-					break;
-
-				case ESP_Suffix_Tare:
-					ws.printfAll("tare:%u", Response);
-					break;
-
-				case ESP_Suffix_MultiSettings:
-					if (Response == result_Success)
-						eMultiSettingsSent = true;
-					break;
-			}
-			break;
-
-		case ESP_Prefix_FileRequest:
-			switch (Suffix)
-			{
-				case ESP_Suffix_SendFile:
-					if (eResponsePrefix == ESP_Prefix_Request && eResponseSuffix == ESP_Suffix_Report)
-						eResponseCode = Response;
-					break;
-			}
-			break;
-	}
-}
-
-void onBulkDataReceived()
-{
-	/*
-	#ifdef DebugTools
-	if (!BulkDetected)
-		return;
-
-	switch (ePrefix)
-	{
-		case ESP_Prefix_SetStr:
-			telnet.printf("String EndPoint: %u\n", eSuffix);
-			telnet.printf("Data: %s\n", PopDatStr);
-			telnet.printf("\n");
-			break;
-
-		case ESP_Prefix_SendBulk:
-			if (BulkTotalRead == 0)
-			{
-				telnet.println("Bulk Transfer Started!");
-			}
-
-			goto BulkDataReceived;
-
-		case ESP_Prefix_FileOrder:
-
-			if (BulkTotalRead == 0)
-			{
-				telnet.printf("Filename: %s\n", getBasename(E_FileName));
-				telnet.printf("Size: %d bytes\n", CurrentDataSize);
-			}
-
-			BulkDataReceived:
-
-			while (GetBulkRemain() > 0)
-			{
-				const C8 data = ReadFromBulk();
-
-				telnet.print(data);
-
-				// telnet.printf("%02X ", data);
-
-				// if (BulkTotalRead % 16 == 0)
-				// 	telnet.println();
-			}
-
-			if (FinalDataSize != 0)
-			{
-				telnet.println();
-				telnet.printf("Final Size: %d bytes\n", FinalDataSize);
-
-				if (BulkOverflow)
-				{
-					telnet.println("Bulk Overflow!!!");
-				}
-
-				BulkReset(0);
-			}
-
-			break;
-	}
-	#endif
-	*/
-}
-
-void onMessageReceived(U8 id, U8 title, U8 buttons, U8 icon)
-{
-	String data = "";
-	data.reserve(255);
-
-	// format: msg:<icon>,0-254
-	//         msg:<icon>,Estr
-
-	if ( id == 0xff && strlen(E_MessageStr) > 0 )
-	{
-		data.concat(urlEncode(String(E_MessageStr)));
-	}
-	else
-	{
-		data.concat(id);
-	}
-
-	ws.printfAll("msg:%u,%s", (U8)icon, data.c_str());
-}
-
-void onBeepReceived(U32 num)
-{
-	ws.printfAll("beep:%u", (U8)num);
-}
-
-void onWsReceivedCommand(AsyncWebSocketClient *client, const C8* data)
-{
-	if (strcasecmp(data, "weight") == 0)
-	{
-		Request_GiveWeight();
-		Request_IsWeightHidden();
-		onValueUpdate(ESP_Suffix_Weigh, eWeightValue);
-	}
-
-	if (strcasecmp(data, "datetime") == 0)
-	{
-		ReadEPfromPU_DateTime();
-	}
-
-	// (TODO) Remove
-	if (strcmp(data, "client:helloWorld") == 0)
-	{
-		// onBeepReceived(1);
-		// PushToStrEndPoint(ESP_Suffix_MessageStr, ",v,n lhadk");
-		// onMessageReceived(0xff, 0, 0, ID_InformationIcon_);
-
-		client->text("server:" FW_WEBSOCKET_SERVER_ID "_OK");
-	}
-}
-
-void ConfirmSettings(U8 save, U8 section)
-{
-	U8 result = result_Success;
-
-	const U32 startMillis = millis();
-
-	switch (save)
-	{
-		// Save Changes to flash
-		case Yes_:
-			if ( !Settings_Write() )
-			{
-				result = result_Fail;
-				break;
-			}
-			SendResponseCode_ToPU(ESP_Prefix_Order, ESP_Suffix_ConfirmSettings, result_Processing);
-			WiFi_Setup();
-			break;
-
-		// Discard (Restore from flash)
-		case No_:
-			SendResponseCode_ToPU(ESP_Prefix_Order, ESP_Suffix_ConfirmSettings, result_Processing);
-			Settings_Read();
-			WiFi_Setup();
-			break;
-
-		// No changes
-		case Cancel_:
-			oldNetStatus = 0xff; // Send net flags and status in `loop()` later
-			return;
-
+U8 getStationStatus() {
+	switch (wifi_station_get_connect_status()) {
+		case STATION_GOT_IP:
+			return NetStatus_OK_;
+		case STATION_CONNECTING:
+			return NetStatus_Connecting_;
+		case STATION_WRONG_PASSWORD:
+			return NetStatus_WrongPassword_;
+		case STATION_NO_AP_FOUND:
+			return NetStatus_NotFound_;
+		case STATION_CONNECT_FAIL:
+			return NetStatus_ConnectFail_;
+		case STATION_IDLE:
+			return NetStatus_Idle_;
 		default:
-			result = result_NotAcceptable;
-			break;
+			return NetStatus_Disconnected_;
 	}
-
-	const U32 elapsed = millis() - startMillis;
-
-	if (elapsed < 500)
-	{
-		delay(500 - elapsed);
-	}
-
-	SendResponseCode_ToPU(ESP_Prefix_Order, ESP_Suffix_ConfirmSettings, result);
 }
 
-void loop()
-{
+void onWsReceivedCommand(
+	AsyncWebSocketClient *client,
+	const uint8_t *input,
+	size_t length
+) {
+	if (client == nullptr || input == nullptr) return;
 
-	if (!initStatus && (eMasterStatus == Ready_ || eMasterStatus == Booting_))
-	{
-		if (InitializeUARTService())
-		{
-			initStatus = true;
-		}
-		else if (eMasterStatus == Ready_)
-		{
-			eMasterStatus = Busy_;
-			onValueUpdate(ESP_Suffix_Status, eMasterStatus);
-		}
-	}
-
-	SerialPortReceiveProcess();
-
-	/*
-	if (WiFi.waitForConnectResult() != WL_CONNECTED) {
-		return;
-	}
-	*/
-
-	/*
-	const U8 WiFiStatus = WiFi.status();
-
-	if ( WiFiStatus != lastWiFiStatus )
-	{
-		lastWiFiStatus = WiFiStatus;
-		onWiFiStatusChanged();
-
-		if ( WiFiStatus == WL_CONNECTED ) {}
-	}
-	*/
-
-	if ((U32)(millis() - last1sMillis) >= 1000L)
-	{
-		last1sMillis = millis();
-
-		if (initStatus && eOldMasterStatus == 0xff && IsSerialIdle())
-		{
-			SendESPStatus_ToPU(LastESPStatus, true);
-		}
-
-		if (eMasterStatus == Ready_ && eWeightValue == UnDefinedNum_ && (U32)(millis() - lastWeightReceived) >= 1000L && ws.count() == 0)
-		{
-			SendCommand(ESP_Prefix_Request, ESP_Suffix_Weigh, Once_);
-		}
-
-		if (eMasterStatus == Busy_) {
-			eWeightReady = false;
-			eWeightValue = UnDefinedNum_;
-		}
-
-		// Send to app every 1 second (keepalive connection)
-		if (!AsyncOTA.rebootRequired())
-		{
-			ESP.wdtFeed();
-
-			if (updateProgress != 0xff)
-				// Send update progress as keepalive
-				ws.printfAll("update:%d%%", updateProgress);
-
-			else if ((U32)(millis() - lastWeightSent) > 1000L)
-				// Send weight as keepalive
-				onValueUpdate(ESP_Suffix_Weigh, eWeightValue);
-		}
-
-		if (eMasterStatus == Ready_ && (E_IDIndex == WiFiStationStatusIndex_ || E_IDIndex == WiFiRemoteUserPageIndex_ || E_IDIndex == MainMenuIndex_ || E_IDIndex == 0) && WiFi.status() == WL_CONNECTED)
-		{
-			S8 rssiRaw = wifi_station_get_rssi();
-
-			E_RSSI  = 0xff; // UnDefinedNum_;
-
-			// 31 = failed
-			if (rssiRaw != 31)
-			{
-				if (rssiRaw <= -110) E_RSSI = 0; else	// No signal
-				if (rssiRaw <= -80)  E_RSSI = 1; else	// Bad
-				if (rssiRaw <= -70)  E_RSSI = 2; else	// Low
-				if (rssiRaw <= -60)  E_RSSI = 3; else	// Normal
-				if (rssiRaw <= -50)  E_RSSI = 4; else	// Good
-				if (rssiRaw <= -40)  E_RSSI = 5;	// Excellent
-			}
-
-			if (oldRSSI != E_RSSI)
-			{
-				oldRSSI = E_RSSI;
-				WriteEPtoPU_Num(ESP_Suffix_Station_RSSI);
-			}
-		}
-
-		if (!AsyncOTA.rebootRequired() && !Update.isRunning() && updateProgress == 0xff)
-		{
-			// ArduinoOTA.handle();
-
-			// timeClient.update();
-
-			// dnsServer.processNextRequest();
-
-			if (mndpRunning) sendMNDP();
-		}
-
-		SerialPortReceiveProcess();
-
+	constexpr size_t maximumCommandLength = 64;
+	if (length == 0 || length > maximumCommandLength) {
+		client->text("error:command-too-long");
 		return;
 	}
 
-	if ((U32)(millis() - last100msMillis) >= 100L)
-	{
-		last100msMillis = millis();
+	C8 command[maximumCommandLength + 1];
+	memcpy(command, input, length);
+	command[length] = Null_;
 
-		if (updateProgress != 0xff)
-		{
-			if (updateProgress != lastUpdateProgress)
-			{
-				lastUpdateProgress = updateProgress;
-				// ws.printfAll("update:%d%%", updateProgress);
-				os_printf("\r\e[2KUpdate progress: %d%%", updateProgress);
-			}
-		}
-		else
-		{
-			if (eWeightReady && lastWsWeightValue != eWeightValue)
-			{
-				// lastWeightSent = 0;
-				// lastWsWeightValue = ErrorNum_;
-				onValueUpdate(ESP_Suffix_Weigh, eWeightValue);
-				eWeightReady = false;
-			}
+	while (
+		length > 0 &&
+		(command[length - 1] == '\r' ||
+		 command[length - 1] == '\n' ||
+		 command[length - 1] == ' ')
+	) {
+		command[--length] = Null_;
+	}
 
-			if (eDateTimeReady)
-			{
-				onValueUpdate(ESP_Suffix_DateTimeInfo, 0);
-				eDateTimeReady = false;
-			}
-
-			if (eMasterStatus == Ready_)
-			{
-				U16 wsCount = ws.count();
-
-				if (wsCount != lastWsCount)
-				{
-					lastWsCount = wsCount;
-					ReadEPfromPU_Num(ESP_Suffix_IDIndex);
-					ReadEPfromPU_Num(ESP_Suffix_IsExecutable);
-					Request_SendingWeight(eSendingWeigh = (wsCount > 0));
-					WriteEPtoPU_Num(ESP_Suffix_AppRunningCount);
-				}
-
-				if (lastMasterStatus != Ready_)
-					onValueUpdate(ESP_Suffix_Status, eMasterStatus);
-
-				if (oldNetStatus == 0xff) {
-					WriteEPtoPU_Num(ESP_Suffix_NetFlags);
-					SendNetStatus_ToPU();
-				}
-
-				if (!resetChecked) {
-					resetChecked = true;
-
-					const rst_info* resetInfo = system_get_rst_info();
-					os_printf("last reset reason: %x\n", resetInfo->reason);
-
-					switch (resetInfo->reason)
-					{
-						case REASON_DEFAULT_RST:		// Power On or Hard Reset
-						break;
-
-						case REASON_SOFT_RESTART:		// Software/System Restart
-						case REASON_EXT_SYS_RST:		// External System Reset
-						break;
-
-						case REASON_WDT_RST:			// Hardware Watchdog
-						case REASON_SOFT_WDT_RST:		// Software Watchdog
-						case REASON_EXCEPTION_RST:		// Exception
-						{
-							if (resetInfo->reason == REASON_EXCEPTION_RST) {
-								os_printf("Fatal exception (%d):\n", resetInfo->exccause);
-							}
-
-							// The address of the last crash is printed, which is used to debug garbled output.
-							// os_printf("epc1=0x%08x, epc2=0x%08x, epc3=0x%08x, excvaddr=0x%08x, depc=0x%08x\n",
-							// 	resetInfo->epc1, resetInfo->epc2, resetInfo->epc3, resetInfo->excvaddr, resetInfo->depc);
-						}
-						break;
-					}
-				}
-
-				if (settingsError && settingsError != 0xff)
-				{
-					// (TODO)
-
-					// switch (settingsError)
-					// {
-					// 	case 1: Request_SendMessage_ToPU("\x02" "ESP Restored",  0, 0, ID_MemoryIcon_); // No data
-					// 	case 2: Request_SendMessage_ToPU("\x02" "ESP Corrupted", 0, 0, ID_MemoryIcon_); // Invalid data
-					// 	case 3: Request_SendMessage_ToPU("\x02" "ESP RestByUsr", 0, 0, ID_MemoryIcon_); // Request by user
-					// }
-
-					// SendCommand(ESP_Prefix_Request, ESP_Suffix_RestoreBackup, settingsError);
-
-					settingsError = 0xff;
-				}
-			}
-		}
-
-		SerialPortReceiveProcess();
-
-		if (!AsyncOTA.rebootRequired() && !Update.isRunning() && updateProgress == 0xff)
-		{
-			if (!mndpRunning) setupMNDP();
-
-			MDNS.update();
-
-			SSDP_Service();
-		}
-
-		Telnet_Service();
-
-		// UdpService();
-
+	if (strcasecmp(command, "on") == 0) {
+		if (!setLampState(true)) client->text("ON");
 		return;
 	}
 
-	if (AsyncOTA.rebootRequired())
-	{
-		ws.textAll("rebooting");
-
-		telnet.disconnectClient();
-
-		WaitForSerialProcessing();
-
-		SendESPStatus_ToPU(Booting_, true);
-
-		U32 previousMillis = millis();
-
-		while ((U32)(millis() - previousMillis) < validTimeOut_)
-		{
-			yield();
-			SerialPortReceiveProcess();
-			ESP.wdtFeed();
-			delay(1);
-		}
-
-		ESP.restart();
-
+	if (strcasecmp(command, "off") == 0) {
+		if (!setLampState(false)) client->text("OFF");
 		return;
+	}
+
+	if (strcasecmp(command, "toggle") == 0) {
+		setLampState(relayState == LOW);
+		return;
+	}
+
+	if (strcasecmp(command, "get") == 0) {
+		client->text(relayState == HIGH ? "ON" : "OFF");
+		return;
+	}
+
+	if (strcasecmp(command, "ping") == 0) {
+		client->text("pong");
+		return;
+	}
+
+	if (strcmp(command, "client:helloWorld") == 0) {
+		client->text("server:" FW_WEBSOCKET_SERVER_ID "_OK");
+		return;
+	}
+
+	client->text("error:unknown-command");
+}
+
+void checkSwitch() {
+	const int reading = digitalRead(buttonPin);
+	if (reading != lastButtonState) lastDebounceTime = millis();
+
+	if (
+		millis() - lastDebounceTime > debounceDelay &&
+		reading != buttonState
+	) {
+		buttonState = reading;
+		if (buttonState == LOW) {
+			const bool changed = setLampState(relayState == LOW);
+			if (changed && relayState == HIGH) {
+				ShellBroadcastLine("Lamp is now ON");
+				playMelody(onMelody);
+			} else if (changed) {
+				ShellBroadcastLine("Lamp is now OFF");
+				playMelody(offMelody);
+			}
+		}
+	}
+
+	lastButtonState = reading;
+}
+
+void loop() {
+	checkSwitch();
+
+	const bool updateIdle =
+		!AsyncOTA.rebootRequired() &&
+		!Update.isRunning() &&
+		updateProgress == 0xff;
+
+	if (updateIdle) {
+		MDNS.update();
+		SSDP_Service();
+		UPnPBinaryLight_Service();
 	}
 
 	Telnet_Service();
-
+	SerialShell_Service();
 	ws.cleanupClients();
 
-	// if (udpRunning) UdpService();
+	const U32 now = millis();
+	if (now - last100msMillis >= 100) {
+		last100msMillis = now;
 
-	#ifdef ShellOnSerial
-	SerialShell_Service();
-	#endif
-
-	/*
-	if (Serial.available())
-	{
-		while (Serial.available() && bufLen < sizeof(serialBuf) - 1)
-		{
-			serialBuf[bufLen++] = Serial.read();
-			if ( !Serial.available() && bufLen < sizeof(serialBuf) - 1 ) delay(1);
+		if (lastRelayState != relayState) {
+			lastRelayState = relayState;
+			ws.textAll(relayState == HIGH ? "ON" : "OFF");
 		}
-		serialBuf[bufLen] = 0;
-		ws.binaryAll(serialBuf, bufLen);
-		bufLen = 0;
-	}
-	*/
 
+		if (
+			updateProgress != 0xff &&
+			lastUpdateProgress != updateProgress
+		) {
+			lastUpdateProgress = updateProgress;
+			ws.printfAll("update:%u%%", updateProgress);
+		}
+
+		if (updateIdle && !mndpRunning) setupMNDP();
+	}
+
+	if (now - last1sMillis >= 1000) {
+		last1sMillis = now;
+		ESP.wdtFeed();
+		if (updateProgress != 0xff) {
+			ws.printfAll("update:%u%%", updateProgress);
+		}
+		if (updateIdle && mndpRunning) sendMNDP();
+	}
+
+	if (AsyncOTA.rebootRequired()) {
+		ws.textAll("rebooting");
+		telnet.disconnectClient();
+		// Let the asynchronous server flush the exact "ok!" response before
+		// rebooting into the verified image.
+		delay(500);
+		ESP.restart();
+	}
 }

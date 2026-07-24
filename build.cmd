@@ -13,6 +13,7 @@ for /F "tokens=1-4 delims=:.," %%a in ("%time%") do set startTime=%%a:%%b:%%c.%%
 set VSCA_WORKSPACE_DIR=%~dp0
 set VSCA_BUILD_DIR=%VSCA_WORKSPACE_DIR%\Build
 set VSCA_SKETCH=ASA0002E.ino
+set VSCA_ASYNC_WEBSERVER_LIBRARY=%VSCA_WORKSPACE_DIR%\ThirdParty\ESP_Async_WebServer
 
 set log_file=%VSCA_WORKSPACE_DIR%\build.log
 
@@ -65,6 +66,11 @@ if errorlevel 1 (
 
 call :displayInfo "Building %VSCA_SKETCH%"
 
+if not exist "%VSCA_ASYNC_WEBSERVER_LIBRARY%\library.properties" (
+	call :displayError "Vendored ESP Async WebServer with GENA support is missing!"
+	exit /b 1
+)
+
 :: Check if Build directory exists, if not, create it
 if not exist "%VSCA_BUILD_DIR%" (
 	mkdir "%VSCA_BUILD_DIR%"
@@ -101,9 +107,17 @@ set flashSize=1
 set board_params=xtal=80,vt=flash,exception=disabled,stacksmash=disabled,ssl=basic,mmu=3232,non32xfer=fast,ResetMethod=nodemcu,CrystalFreq=26,FlashFreq=40,FlashMode=qio,eesz=%flashSize%M,led=2,sdk=nonosdk_190703,ip=lm2f,dbg=Disabled,lvl=None____,wipe=none,baud=115200
 
 :: Compile the sketch
-set build_command=arduino-cli compile --verbose --fqbn esp8266:esp8266:generic:%board_params% --export-binaries --build-property compiler.cache_core=false --build-property mkbuildoptglobals.extra_flags="--no_cache_core" --build-property "--build.opt.flags=" --build-property build.extra_flags="-Wall %build_flags%" --build-path "%VSCA_BUILD_DIR%" --libraries "%VSCA_WORKSPACE_DIR%\LocalLib" --jobs 0 --log-level trace --log-file "%log_file%" %arduino_cli_flags%
+set build_command=arduino-cli compile --verbose --fqbn esp8266:esp8266:generic:%board_params% --export-binaries --library "%VSCA_ASYNC_WEBSERVER_LIBRARY%" --build-property compiler.cache_core=false --build-property mkbuildoptglobals.extra_flags="--no_cache_core" --build-property "--build.opt.flags=" --build-property build.extra_flags="-Wall %build_flags%" --build-path "%VSCA_BUILD_DIR%" --libraries "%VSCA_WORKSPACE_DIR%\LocalLib" --jobs 0 --log-level trace --log-file "%log_file%" %arduino_cli_flags%
 
 powershell -Command "$nl = $('' | Out-String); . { Invoke-Expression ($Env:build_command) } *>&1 | ForEach-Object { if ($_ -is [System.Management.Automation.ErrorRecord]) { ('[93m' + $($_.Exception.Message -replace '^(\..+)$', ('[92;1m$1[0m') -replace '^([║╠╚═]+)(.*)$', ('[0;96m$1[0m$2[0m') -replace '^(Error.+|.+fatal error.+)$', ('[91;1m$1[0m')) + '[0m') } else { $_.Replace('\\', '\').Replace('%VSCA_BUILD_DIR%', 'Build').Replace('%VSCA_WORKSPACE_DIR%', '').Replace('%USERPROFILE%', '~') -replace 'sketch', 'project' -replace 'esp8266[\\\/]hardware[\\\/]esp8266[\\\/](\d\.)+[\\\/]\w+[\\\/]', '' -replace '~[\\\/](Documents[\\\/]Arduino|AppData[\\\/]Local[\\\/]Arduino\d+[\\\/]packages[\\\/]esp8266[\\\/]hardware[\\\/]esp8266[\\\/][\d\.]*)[\\\/](libraries|bootloaders)[\\\/]', '' -replace '^(""?~\\AppData\\Local\\Arduino\d+\\(packages|internal)\\.+|default_encoding:.+|Alternatives for.+|Preferences override,.+|To change,.+|\s+Read more at.+|Tip:.+|Using (cached|previously|precompiled|library|board|core|global include).+)$', '[A' -replace '^(FQBN:)(.+)$', '[92;1m$1[0m$2[A' -replace '^(\s+)->', '$1→' -replace '^(.+)\.{3}$', ($nl + '[92;1m>> [93;1m$1[0m') -replace '^(.*[Ll]ibrary.+)$', ('[90m$1[0m') } }"
+
+:: Arduino stages private sketch headers in the build tree. Remove them as
+:: soon as compilation returns, before any later checksum/compression failure.
+call :cleanupBuildHeaders
+if errorlevel 1 (
+	call :displayError "Failed to remove generated private headers!"
+	exit /b 1
+)
 
 pushd "%VSCA_BUILD_DIR%"
 
@@ -211,6 +225,13 @@ exit /b 0
 :rejectSecretFlag
 	call :displayError "Do not pass FW_OTA_BEARER_TOKEN in EXTRA_BUILD_FLAGS; use ignored ~secrets.h."
 exit /b 1
+
+:cleanupBuildHeaders
+	if exist "%VSCA_BUILD_DIR%\sketch\~local.h" del "%VSCA_BUILD_DIR%\sketch\~local.h" /f /q /a >nul 2>&1
+	if exist "%VSCA_BUILD_DIR%\sketch\~local.h" exit /b 1
+	if exist "%VSCA_BUILD_DIR%\sketch\~secrets.h" del "%VSCA_BUILD_DIR%\sketch\~secrets.h" /f /q /a >nul 2>&1
+	if exist "%VSCA_BUILD_DIR%\sketch\~secrets.h" exit /b 1
+exit /b 0
 
 :ensureCommandExists
 	:: Check if a command exists in the system

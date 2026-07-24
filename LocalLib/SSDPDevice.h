@@ -157,6 +157,7 @@ private:
 	void leaveJoinedInterfaces();
 	void sendAllByebye(IPAddress interfaceAddress);
 	void sendNotifyByebye(ssdp_udn_t udn, IPAddress interfaceAddress);
+	void recomputeConfigId();
 	bool serviceEnabled() const;
 	IPAddress interfaceForRemote(IPAddress remote) const;
 

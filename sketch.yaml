@@ -1,6 +1,6 @@
 profiles:
   ESP8266:
-    notes: PU850
+    notes: Rayan Lamp
     fqbn: esp8266:esp8266:generic
     platforms:
       - platform: esp8266:esp8266 (3.1.2)
@@ -9,7 +9,4 @@ profiles:
       - ESP_EEPROM (2.2.1)
       - ESP Telnet (2.3.0)
       - ESP Async TCP (2.0.0)
-      - ESP Async WebServer (3.9.6)
-      - NTPClient (3.2.1)
-      - ArduinoJson (7.4.3)
-      - Arduino_JSON (0.2.0)
+      - ESP Async WebServer (3.11.1)

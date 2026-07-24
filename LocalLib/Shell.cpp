@@ -1,46 +1,15 @@
 #include "Shell.h"
-
-EscapeCodes ansi;
-ShellSession SerialShellSession = {};
-ShellSession TelnetShellSession = {};
-
-static C8 detachedCommand[CMD_LEN + 1] = {};
-C8 *command = detachedCommand;
-
-static ShellSession *activeOutputSession = nullptr;
-
 #include "Commands.cpp"
 
-class ShellOutputScope {
-public:
-	explicit ShellOutputScope(ShellSession &session)
-		: previousSession(activeOutputSession), previousCommand(command)
-	{
-		activeOutputSession = &session;
-		command = session.command;
-	}
-
-	~ShellOutputScope()
-	{
-		activeOutputSession = previousSession;
-		command = previousCommand;
-	}
-
-private:
-	ShellSession *previousSession;
-	C8 *previousCommand;
-};
+ShellSession SerialShellSession = {};
+ShellSession TelnetShellSession = {};
 
 static bool ShellHasFlag(const ShellSession &session, ShellFlag flag)
 {
 	return (session.flags & flag) != 0;
 }
 
-static void ShellSetFlag(
-	ShellSession &session,
-	ShellFlag flag,
-	bool value
-)
+static void ShellSetFlag(ShellSession &session, ShellFlag flag, bool value)
 {
 	if (value)
 		session.flags |= flag;
@@ -129,31 +98,6 @@ size_t SerialShellWrite(void *, const U8 *data, size_t size)
 	return Serial.write(data, size);
 }
 
-void SerialShell_Begin()
-{
-	ShellInitialize(
-		SerialShellSession,
-		ShellTransport_Serial,
-		SerialShellWrite
-	);
-
-	ShellClearScreen(SerialShellSession);
-	String_ToShell(
-		SerialShellSession,
-		ansi.setFG(ANSI_BRIGHT_GREEN).c_str()
-	);
-
-	String welcome = "Welcome to " FW_PRODUCT_NAME;
-	const String hostname = WiFi.hostname();
-	if (hostname.length() > 0)
-		welcome += " (" + hostname + ")";
-	welcome += "!";
-
-	String_NewLine_ToShell(SerialShellSession, welcome.c_str());
-	String_ToShell(SerialShellSession, ansi.reset().c_str());
-	ShellNewPrompt(SerialShellSession, false);
-}
-
 void SerialShell_Service(U8 budget)
 {
 	while (
@@ -163,10 +107,7 @@ void SerialShell_Service(U8 budget)
 	) {
 		const int value = Serial.read();
 		if (value >= 0)
-			ShellService(
-				SerialShellSession,
-				static_cast<U8>(value)
-			);
+			ShellService(SerialShellSession, static_cast<U8>(value));
 	}
 }
 
@@ -175,11 +116,7 @@ void ShellSend(ShellSession &session, U8 ch)
 	ShellSend(session, &ch, 1);
 }
 
-void ShellSend(
-	ShellSession &session,
-	const U8 *data,
-	size_t size
-)
+void ShellSend(ShellSession &session, const U8 *data, size_t size)
 {
 	if (
 		!session.connected ||
@@ -197,11 +134,8 @@ void ShellService(ShellSession &session, U8 ch)
 	if (!session.connected)
 		return;
 
-	/*
-	 * NVT sends CR LF or CR NUL. Serial terminals commonly send CR LF.
-	 * Submit once for CR and consume its optional trailing byte, even when it
-	 * arrives in a later ESPTelnet callback.
-	 */
+	// NVT sends either CR LF or CR NUL. Serial terminals commonly send CR LF.
+	// Submit once for the CR and consume its optional trailing byte.
 	if (session.lineEndingPending && (ch == KEY_LF || ch == 0)) {
 		session.lineEndingPending = false;
 		return;
@@ -224,10 +158,7 @@ void ShellService(ShellSession &session, U8 ch)
 					break;
 
 				default:
-					/*
-					 * A few serial terminals omit '[' or 'O' from their
-					 * cursor-key sequences.
-					 */
+					// Some serial terminals omit '[' or 'O' from cursor keys.
 					if (
 						ch == ARR_LEFT || ch == ARR_RIGHT ||
 						ch == ARR_UP || ch == ARR_DOWN ||
@@ -238,11 +169,7 @@ void ShellService(ShellSession &session, U8 ch)
 						return;
 					}
 
-					ShellSetFlag(
-						session,
-						ShellFlag_Escape,
-						false
-					);
+					ShellSetFlag(session, ShellFlag_Escape, false);
 					session.escapeMode = 0;
 					ShellSend(session, KEY_BELL);
 					break;
@@ -251,10 +178,7 @@ void ShellService(ShellSession &session, U8 ch)
 		}
 
 		if (session.lastEscapeCharacter == 0) {
-			if (
-				session.escapeMode == '[' ||
-				session.escapeMode == 'O'
-			) {
+			if (session.escapeMode == '[' || session.escapeMode == 'O') {
 				if (ch == ARR_LEFT) {
 					if (session.cursorPos > 0) {
 						session.cursorPos--;
@@ -271,11 +195,7 @@ void ShellService(ShellSession &session, U8 ch)
 					}
 				} else if (ch == ARR_HOME) {
 					if (session.cursorPos > 0) {
-						ShellSendCursorMulti(
-							session,
-							ARR_LEFT,
-							session.cursorPos
-						);
+						ShellSendCursorMulti(session, ARR_LEFT, session.cursorPos);
 						session.cursorPos = 0;
 						ShellFixCursor(session, false);
 					}
@@ -291,8 +211,7 @@ void ShellService(ShellSession &session, U8 ch)
 						ShellFixCursor(session, false);
 					}
 				} else if (ch >= '0' && ch <= '9') {
-					session.lastEscapeCharacter =
-						static_cast<C8>(ch);
+					session.lastEscapeCharacter = static_cast<C8>(ch);
 					return;
 				} else {
 					ShellSend(session, KEY_BELL);
@@ -313,10 +232,7 @@ void ShellService(ShellSession &session, U8 ch)
 			if (ch == '~') {
 				switch (attribute) {
 					case '3':
-						if (
-							session.cursorPos <
-							strlen(session.command)
-						) {
+						if (session.cursorPos < strlen(session.command)) {
 							ShellShiftLeft(session);
 							ShellFixCursor(session, true);
 						} else {
@@ -325,7 +241,7 @@ void ShellService(ShellSession &session, U8 ch)
 						break;
 
 					case '2':
-						// Input is always inserted.
+						// Insert mode is not implemented; input is always inserted.
 						break;
 
 					case '1':
@@ -334,9 +250,7 @@ void ShellService(ShellSession &session, U8 ch)
 						session.lastEscapeCharacter = 0;
 						ShellService(
 							session,
-							attribute == '1'
-								? ARR_HOME
-								: ARR_END
+							attribute == '1' ? ARR_HOME : ARR_END
 						);
 						return;
 
@@ -390,13 +304,12 @@ void ShellService(ShellSession &session, U8 ch)
 	if (ch == CTRL_L) {
 		C8 savedCommand[sizeof(session.command)];
 		const U8 savedCursor = session.cursorPos;
-		const bool upperCase =
-			ShellHasFlag(session, ShellFlag_UpperCase);
+		const U8 savedFlags = session.flags;
 
 		memcpy(savedCommand, session.command, sizeof(savedCommand));
 		ShellNewPrompt(session, true);
 		memcpy(session.command, savedCommand, sizeof(session.command));
-		ShellSetFlag(session, ShellFlag_UpperCase, upperCase);
+		session.flags = savedFlags;
 		String_ToShell(session, session.command);
 		session.cursorPos = savedCursor;
 		ShellSendCursorMulti(
@@ -437,11 +350,7 @@ void ShellSendCursor(ShellSession &session, U8 direction)
 	ShellSend(session, sequence, sizeof(sequence));
 }
 
-void ShellSendCursorMulti(
-	ShellSession &session,
-	U8 direction,
-	U8 count
-)
+void ShellSendCursorMulti(ShellSession &session, U8 direction, U8 count)
 {
 	if (direction == 0 || count == 0)
 		return;
@@ -520,26 +429,18 @@ void ShellRedrawPrompt(ShellSession &session)
 		);
 	}
 
-	if (session.cursorPos < length) {
-		ShellSendCursorMulti(
-			session,
-			ARR_LEFT,
-			length - session.cursorPos
-		);
-	}
+	if (session.cursorPos < length)
+		ShellSendCursorMulti(session, ARR_LEFT, length - session.cursorPos);
 }
 
 U8 CompStr(const C8 *str1, const C8 *str2)
 {
-	if (str1 == nullptr || str2 == nullptr)
-		return NotOK_;
-
-	const size_t length = strlen(str2);
+	const U8 length = strlen(str2);
 
 	if (strlen(str1) != length)
 		return NotOK_;
 
-	for (size_t i = 0; i < length; ++i) {
+	for (U8 i = 0; i < length; ++i) {
 		if (ToUpper(str1[i]) != ToUpper(str2[i]))
 			return NotOK_;
 	}
@@ -549,16 +450,12 @@ U8 CompStr(const C8 *str1, const C8 *str2)
 
 void ShellExecutePrompt(ShellSession &session)
 {
-	ShellOutputScope outputScope(session);
 	U8 i;
 	C8 *args = session.command + CMD_LEN;
 	session.cursorPos = strlen(session.command);
 
 	for (i = 0; i < CMD_LEN; ++i) {
-		if (
-			session.command[i] == ' ' ||
-			session.command[i] == '\t'
-		) {
+		if (session.command[i] == ' ' || session.command[i] == '\t') {
 			session.command[i] = Null_;
 			args = &session.command[i] + 1;
 			break;
@@ -566,11 +463,8 @@ void ShellExecutePrompt(ShellSession &session)
 	}
 
 	for (i = 0; i < count_of(commandMap); ++i) {
-		if (
-			CompStr(commandMap[i].command, session.command) ==
-			OK_
-		) {
-			commandMap[i].function(args);
+		if (CompStr(commandMap[i].command, session.command) == OK_) {
+			commandMap[i].function(session, args);
 			return;
 		}
 	}
@@ -583,17 +477,20 @@ void ShellExecutePrompt(ShellSession &session)
 	} else if (CompStr(session.command, "exit") == OK_) {
 		ShellExit(session);
 	} else if (CompStr(session.command, "beep") == OK_) {
-		if (args[0] == 0)
-			args[0] = 1;
-		Request_Beep(args[0]);
+		S32 requested = 1;
+		if (args[0] != Null_ && NumberFromString(args, &requested) == NotOK_) {
+			String_NewLine_ToShell(session, "Invalid beep count.");
+			return;
+		}
+		if (requested < 1) requested = 1;
+		if (requested > 10) requested = 10;
+		playBeeps(static_cast<U8>(requested));
+		ws.printfAll("beep:%u", static_cast<U8>(requested));
 	} else if (CompStr(session.command, "hex") == OK_) {
 		S32 number;
 
 		if (NumberFromString(args, &number) == NotOK_) {
-			String_NewLine_ToShell(
-				session,
-				"Invalid number."
-			);
+			String_NewLine_ToShell(session, "Invalid number.");
 			return;
 		}
 
@@ -621,10 +518,7 @@ void ShellExecutePrompt(ShellSession &session)
 		}
 
 		if (args == value && !isGet) {
-			String_NewLine_ToShell(
-				session,
-				"No value specified."
-			);
+			String_NewLine_ToShell(session, "No value specified.");
 			return;
 		}
 
@@ -633,49 +527,32 @@ void ShellExecutePrompt(ShellSession &session)
 		if (id == 0xff) {
 			String_NewLine_ToShell(
 				session,
-				isGet
-					? "Parameter not found."
-					: "Bad parameter specified."
+				isGet ? "Parameter not found." : "Bad parameter specified."
 			);
 			return;
 		}
 
-		if (
-			!isGet &&
-			(DeviceParameters[id].type & FLAG_READONLY)
-		) {
-			String_ToShell(
-				session,
-				ansi.setFG(ANSI_BRIGHT_YELLOW).c_str()
-			);
-			String_NewLine_ToShell(
-				session,
-				"Parameter is read-only."
-			);
+		if (!isGet && (DeviceParameters[id].type & FLAG_READONLY)) {
+			String_ToShell(session, ansi.setFG(ANSI_BRIGHT_YELLOW).c_str());
+			String_NewLine_ToShell(session, "Parameter is read-only.");
 			String_ToShell(session, ansi.reset().c_str());
 			return;
 		}
 
 		const U8 result = isGet
-			? DeviceParameters[id].get(args)
-			: DeviceParameters[id].set(value);
+			? DeviceParameters[id].get(session, args)
+			: DeviceParameters[id].set(session, value);
 
 		if (result == OK_) {
 			if (isGet) {
 				String_NewLine_ToShell(session, args);
 			} else {
-				String_ToShell(
-					session,
-					ansi.setFG(ANSI_BRIGHT_GREEN).c_str()
-				);
+				String_ToShell(session, ansi.setFG(ANSI_BRIGHT_GREEN).c_str());
 				String_NewLine_ToShell(session, "Success");
 				String_ToShell(session, ansi.reset().c_str());
 			}
 		} else {
-			String_ToShell(
-				session,
-				ansi.setFG(ANSI_BRIGHT_RED).c_str()
-			);
+			String_ToShell(session, ansi.setFG(ANSI_BRIGHT_RED).c_str());
 			String_NewLine_ToShell(session, "Failed");
 			String_ToShell(session, ansi.reset().c_str());
 		}
@@ -715,8 +592,7 @@ void Number_ToShell(ShellSession &session, S32 number)
 	}
 
 	while (magnitude > 0 && length < sizeof(digits)) {
-		digits[length++] =
-			static_cast<C8>('0' + (magnitude % 10));
+		digits[length++] = static_cast<C8>('0' + (magnitude % 10));
 		magnitude /= 10;
 	}
 
@@ -730,10 +606,7 @@ void NewLine_ToShell(ShellSession &session, U8 count)
 		String_ToShell(session, "\r\n");
 }
 
-void String_NewLine_ToShell(
-	ShellSession &session,
-	const C8 *str
-)
+void String_NewLine_ToShell(ShellSession &session, const C8 *str)
 {
 	String_ToShell(session, str);
 	NewLine_ToShell(session, 1);
@@ -841,79 +714,4 @@ void ShellBroadcastLine(const C8 *str)
 {
 	ShellWriteEventLine(SerialShellSession, str);
 	ShellWriteEventLine(TelnetShellSession, str);
-}
-
-static ShellSession *LegacyShellSession()
-{
-	return activeOutputSession;
-}
-
-void Shell_clearScreen()
-{
-	ShellSession *session = LegacyShellSession();
-	if (session != nullptr)
-		ShellClearScreen(*session);
-}
-
-void Shell_exit()
-{
-	ShellSession *session = LegacyShellSession();
-	if (session != nullptr)
-		ShellExit(*session);
-}
-
-void newPrompt(bool clearScreen)
-{
-	ShellSession *session = LegacyShellSession();
-	if (session != nullptr)
-		ShellNewPrompt(*session, clearScreen);
-}
-
-void String_ToShell(const C8 *str)
-{
-	ShellSession *session = LegacyShellSession();
-	if (session != nullptr)
-		String_ToShell(*session, str);
-}
-
-void Number_ToShell(S32 number)
-{
-	ShellSession *session = LegacyShellSession();
-	if (session != nullptr)
-		Number_ToShell(*session, number);
-}
-
-void NewLine_ToShell(U8 count)
-{
-	ShellSession *session = LegacyShellSession();
-	if (session != nullptr)
-		NewLine_ToShell(*session, count);
-}
-
-void String_NewLine_ToShell(const C8 *str)
-{
-	ShellSession *session = LegacyShellSession();
-	if (session != nullptr)
-		String_NewLine_ToShell(*session, str);
-}
-
-void String_Num_NewLine_ToShell(const C8 *str, S32 number)
-{
-	ShellSession *session = LegacyShellSession();
-	if (session != nullptr)
-		String_Num_NewLine_ToShell(*session, str, number);
-}
-
-void NumInsertInText_ToShell(const C8 *str, S32 number)
-{
-	ShellSession *session = LegacyShellSession();
-	if (session != nullptr)
-		NumInsertInText_ToShell(*session, str, number);
-}
-
-void HexNumber_ToShell(U32 number)
-{
-	ShellSession *session = LegacyShellSession();
-	if (session != nullptr)
-		HexNumber_ToShell(*session, number);
 }
