@@ -12,18 +12,31 @@ constexpr const char *OTA_COMPLETE = "ota_complete";
 constexpr const char *OTA_FAILED = "ota_failed";
 constexpr const char *OTA_RESPONSE_SENT = "ota_response_sent";
 
+AsyncWebServerRequest *activeOTARequest = nullptr;
+
+void releaseOTARequest(
+	AsyncWebServerRequest *request,
+	bool abortRunningUpdate
+) {
+	if (activeOTARequest != request) return;
+
+	// Clear ownership before ending the updater because Update.end() invokes
+	// callbacks synchronously.
+	activeOTARequest = nullptr;
+	if (abortRunningUpdate && Update.isRunning()) {
+		Update.end(false);
+	}
+}
+
 void sendOTAError(
 	AsyncWebServerRequest *request,
 	uint16_t status,
-	const String &message,
-	bool cancelUpdate
+	const String &message
 ) {
 	request->setAttribute(OTA_FAILED, true);
-	if (cancelUpdate && Update.isRunning()) {
-		// This request owns the active update. Reset the updater so a failed
-		// upload can never be finalized or block the next legitimate upload.
-		Update.end(false);
-	}
+	// Only the request that successfully began the updater may reset it.
+	// Invalid or concurrent requests must never abort another upload.
+	releaseOTARequest(request, true);
 
 	if (!request->getAttribute(OTA_RESPONSE_SENT, false)) {
 		request->setAttribute(OTA_RESPONSE_SENT, true);
@@ -103,8 +116,7 @@ void AsyncOtaClass::begin(AsyncWebServer *server) {
 				request->getAttribute(OTA_FAILED, false) ? 500 : 400,
 				request->getAttribute(OTA_FAILED, false)
 					? "OTA upload failed"
-					: "incomplete OTA upload",
-				false
+					: "incomplete OTA upload"
 			);
 			return;
 		}
@@ -145,20 +157,19 @@ void AsyncOtaClass::begin(AsyncWebServer *server) {
 				sendOTAError(
 					request,
 					400,
-					"missing `Content-Length` header",
-					false
+					"missing `Content-Length` header"
 				);
 				return;
 			}
 
 			if (!request->hasParam("MD5", true)) {
-				sendOTAError(request, 400, "missing `MD5` arg", false);
+				sendOTAError(request, 400, "missing `MD5` arg");
 				return;
 			}
 			const String expectedMD5 =
 				request->getParam("MD5", true)->value();
 			if (!isValidMD5(expectedMD5)) {
-				sendOTAError(request, 400, "invalid `MD5` arg", false);
+				sendOTAError(request, 400, "invalid `MD5` arg");
 				return;
 			}
 
@@ -166,8 +177,7 @@ void AsyncOtaClass::begin(AsyncWebServer *server) {
 				sendOTAError(
 					request,
 					400,
-					"filesystem updates are not supported",
-					false
+					"filesystem updates are not supported"
 				);
 				return;
 			}
@@ -176,8 +186,7 @@ void AsyncOtaClass::begin(AsyncWebServer *server) {
 				sendOTAError(
 					request,
 					409,
-					"another OTA upload is already running",
-					false
+					"another OTA upload is already running"
 				);
 				return;
 			}
@@ -194,8 +203,7 @@ void AsyncOtaClass::begin(AsyncWebServer *server) {
 				sendOTAError(
 					request,
 					400,
-					"invalid or too large `Content-Length` header",
-					false
+					"invalid or too large `Content-Length` header"
 				);
 				return;
 			}
@@ -203,7 +211,7 @@ void AsyncOtaClass::begin(AsyncWebServer *server) {
 			const size_t updateSize =
 				(contentLength + 0xFFFU) & ~static_cast<size_t>(0xFFFU);
 			if (updateSize > maxSketchSpace) {
-				sendOTAError(request, 400, "too large", false);
+				sendOTAError(request, 400, "too large");
 				return;
 			}
 
@@ -212,38 +220,32 @@ void AsyncOtaClass::begin(AsyncWebServer *server) {
 				sendOTAError(
 					request,
 					500,
-					"OTA could not begin, error: " + Update.getErrorString(),
-					false
+					"OTA could not begin, error: " + Update.getErrorString()
 				);
 				return;
 			}
+			activeOTARequest = request;
 
 			// Updater::begin() resets its target digest. The expected MD5 must
 			// be installed only after begin or verification is silently lost.
 			if (
 				!Update.setMD5(expectedMD5.c_str())
 			) {
-				sendOTAError(request, 400, "invalid `MD5` arg", true);
+				sendOTAError(request, 400, "invalid `MD5` arg");
 				return;
 			}
 
 			request->setAttribute(OTA_BEGUN, true);
 			request->onDisconnect([request]() {
-				if (
-					request->getAttribute(OTA_BEGUN, false) &&
-					!request->getAttribute(OTA_COMPLETE, false) &&
-					Update.isRunning()
-				) {
-					// A dropped client never reaches the request handler that
-					// normally finalizes or rejects the upload. Release the
-					// global updater so the next valid request is not blocked
-					// until the device happens to reboot.
-					Update.end(false);
+				if (activeOTARequest == request) {
+					// A dropped owner never reaches the request handler that
+					// normally finalizes or rejects its upload.
+					releaseOTARequest(request, true);
 					updateProgress = 0xff;
 				}
 			});
 		} else if (!request->getAttribute(OTA_BEGUN, false)) {
-			sendOTAError(request, 400, "OTA upload was not initialized", false);
+			sendOTAError(request, 400, "OTA upload was not initialized");
 			return;
 		}
 
@@ -253,8 +255,7 @@ void AsyncOtaClass::begin(AsyncWebServer *server) {
 				sendOTAError(
 					request,
 					500,
-					"OTA could not write, error: " + Update.getErrorString(),
-					true
+					"OTA could not write, error: " + Update.getErrorString()
 				);
 				return;
 			}
@@ -266,13 +267,13 @@ void AsyncOtaClass::begin(AsyncWebServer *server) {
 				sendOTAError(
 					request,
 					500,
-					"Could not end OTA, error: " + Update.getErrorString(),
-					false
+					"Could not end OTA, error: " + Update.getErrorString()
 				);
 				return;
 			}
 
 			request->setAttribute(OTA_COMPLETE, true);
+			releaseOTARequest(request, false);
 		}
 
 		updateProgress =
