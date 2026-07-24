@@ -91,7 +91,11 @@ String getSSDPSchema() {
 		"\t\t\t\t<eventSubURL>/upnp/event/switchpower</eventSubURL>\n"
 		"\t\t\t</service>\n"
 		"\t\t</serviceList>\n"
-		"\t\t<presentationURL>/</presentationURL>\n"
+		"\t\t<presentationURL>"
+	);
+	appendXmlEscaped(schema, FW_PRESENTATION_URL);
+	schema += F(
+		"</presentationURL>\n"
 		"\t</device>\n"
 		"</root>\n"
 	);
@@ -111,7 +115,7 @@ void initSSDP() {
 	SSDPDevice.setModelURL(FW_PRODUCT_MODEL_URL);
 	SSDPDevice.setManufacturer(FW_MANUFACTURER_NAME);
 	SSDPDevice.setManufacturerURL(FW_MANUFACTURER_URL);
-	SSDPDevice.setURL("/");
+	SSDPDevice.setURL(FW_PRESENTATION_URL);
 	SSDPDevice.setTTL(FW_UPNP_MULTICAST_TTL);
 	SSDPDevice.setInterval(FW_UPNP_CACHE_MAX_AGE_SECONDS);
 

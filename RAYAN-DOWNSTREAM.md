@@ -19,6 +19,9 @@ downstream-specific.
 - Discovery: SSDP/UPnP, DNS-SD/mDNS, MNDP, NBNS, and LLMNR
 - Independent Serial and Telnet shell sessions
 
+The UPnP manufacturer, model, and presentation links all point to
+`http://rayanlamp.local/`; no PU850/Pand Caspian URL belongs in a Rayan build.
+
 PU850 weight, tare, receipt, report, page, file-transfer, authentication, user,
 and USART protocol routes are intentionally absent.
 

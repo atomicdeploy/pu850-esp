@@ -12,6 +12,10 @@ HTTP, WebSocket, SSDP/UPnP, MNDP, diagnostics, and firmware download metadata.
 Every `FW_*` value may be supplied as a compiler definition or defined in the
 generated/local header before `ProductConfig.h` is included.
 
+The Rayan profile deliberately advertises `http://rayanlamp.local/` for its
+UPnP manufacturer, model, and presentation URLs. It must not inherit PU850 or
+Pand Caspian URLs.
+
 The built-in profiles are:
 
 | Profile | Numeric value | Intended use |

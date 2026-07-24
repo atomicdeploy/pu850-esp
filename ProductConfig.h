@@ -33,13 +33,16 @@
 #define FW_PRODUCT_MODEL_NAME "RayanLamp"
 #endif
 #ifndef FW_PRODUCT_MODEL_URL
-#define FW_PRODUCT_MODEL_URL ""
+#define FW_PRODUCT_MODEL_URL "http://rayanlamp.local/"
 #endif
 #ifndef FW_MANUFACTURER_NAME
 #define FW_MANUFACTURER_NAME "Rayan's Lamp"
 #endif
 #ifndef FW_MANUFACTURER_URL
-#define FW_MANUFACTURER_URL ""
+#define FW_MANUFACTURER_URL "http://rayanlamp.local/"
+#endif
+#ifndef FW_PRESENTATION_URL
+#define FW_PRESENTATION_URL "http://rayanlamp.local/"
 #endif
 #ifndef FW_HTTP_SERVER_NAME
 #define FW_HTTP_SERVER_NAME "RayanLamp"
@@ -105,6 +108,9 @@
 
 #ifndef FW_PRODUCT_INDEX_TEXT
 #define FW_PRODUCT_INDEX_TEXT FW_MANUFACTURER_NAME " " FW_PRODUCT_NAME "\n"
+#endif
+#ifndef FW_PRESENTATION_URL
+#define FW_PRESENTATION_URL "/"
 #endif
 
 /*
