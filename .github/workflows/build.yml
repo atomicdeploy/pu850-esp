@@ -73,6 +73,10 @@ jobs:
               arduino-cli --config-file .vscode/arduino-cli.yaml lib install "${lib_name}"
           done
 
+      - name: Test PU authentication and report ranges
+        working-directory: pu850-esp
+        run: bash tests/run-auth.sh
+
       - name: Build firmware
         working-directory: pu850-esp
         run: |
