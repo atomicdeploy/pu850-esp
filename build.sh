@@ -20,7 +20,7 @@ export VSCA_BUILD_DIR="${VSCA_WORKSPACE_DIR}/Build"
 # Keep the deployed OTA artifact name stable for existing consumers.
 export VSCA_SOURCE_SKETCH="pu850-esp.ino"
 export VSCA_SKETCH="ASA0002E.ino"
-export VSCA_ASYNC_WEBSERVER_LIBRARY="${VSCA_WORKSPACE_DIR}/ThirdParty/ESP_Async_WebServer"
+export VSCA_ASYNC_WEBSERVER_LIBRARY="${VSCA_WORKSPACE_DIR}/external/ESPAsyncWebServer"
 
 # Detect if we're running in CI environment
 IS_CI="${CI:-false}"
@@ -304,7 +304,7 @@ fi
 parseArgs "$@"
 
 # List of commands to check - matching build.cmd (adjusted for bash environment)
-commands="hostname whoami arduino-cli gzip md5sum touch sed ls"
+commands="git hostname whoami arduino-cli gzip md5sum touch sed ls"
 
 # Loop through each command and check if it's in the PATH
 for cmd in $commands; do
@@ -329,8 +329,15 @@ fi
 
 displayInfo "Building ${VSCA_SKETCH}"
 
-if [ ! -f "${VSCA_ASYNC_WEBSERVER_LIBRARY}/library.properties" ]; then
-	displayError "Vendored ESP Async WebServer with GENA support is missing!"
+if [ ! -e "$VSCA_ASYNC_WEBSERVER_LIBRARY/.git" ]; then
+	git submodule update --init --depth 1 -- external/ESPAsyncWebServer || exit 1
+fi
+if ! git diff --quiet --ignore-submodules=none -- external/ESPAsyncWebServer; then
+	displayError "ESPAsyncWebServer differs from the project pin. Check local changes before updating the submodule."
+	exit 1
+fi
+if [ ! -f "$VSCA_ASYNC_WEBSERVER_LIBRARY/src/AsyncUpnpMethods.h" ]; then
+	displayError "The pinned ESPAsyncWebServer submodule is incomplete."
 	exit 1
 fi
 

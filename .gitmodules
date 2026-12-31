@@ -1,0 +1,3 @@
+[submodule "external/ESPAsyncWebServer"]
+	path = external/ESPAsyncWebServer
+	url = https://github.com/atomicdeploy/ESPAsyncWebServer.git

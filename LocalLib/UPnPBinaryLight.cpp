@@ -5,7 +5,7 @@
 #include <ESPAsyncWebServer.h>
 
 #ifndef ESPASYNCWEBSERVER_HAS_GENA_METHODS
-#error "Build with the vendored ESP Async WebServer; UPnP GENA methods are required"
+#error "Initialize the pinned ESPAsyncWebServer submodule and use the project build script for GENA support"
 #endif
 
 #include <new>

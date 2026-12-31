@@ -10,5 +10,5 @@ profiles:
       - ESP_EEPROM (2.2.1)
       - ESP Telnet (2.3.0)
       - ESP Async TCP (2.0.0)
-      - dir: ThirdParty/ESP_Async_WebServer
+      - dir: external/ESPAsyncWebServer
       - dir: LocalLib

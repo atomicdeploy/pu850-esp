@@ -31,7 +31,7 @@
                 "C:\\Users\\David\\Documents\\Arduino\\libraries\\ESP_EEPROM\\src",
                 "C:\\Users\\David\\Documents\\Arduino\\libraries\\ESP_Telnet\\src",
                 "C:\\Users\\David\\Documents\\Arduino\\libraries\\ESPAsyncTCP\\src",
-                "C:\\Users\\David\\Documents\\Arduino\\libraries\\ESP_Async_WebServer\\src",
+                "${workspaceFolder}/external/ESPAsyncWebServer/src",
                 "C:\\Users\\David\\AppData\\Local\\Arduino15\\packages\\esp8266\\hardware\\esp8266\\3.1.2\\libraries\\Hash\\src",
                 "C:\\Users\\David\\AppData\\Local\\Arduino15\\packages\\esp8266\\hardware\\esp8266\\3.1.2\\libraries\\ESP8266WebServer\\src",
                 "C:\\Users\\David\\AppData\\Local\\Arduino15\\packages\\esp8266\\hardware\\esp8266\\3.1.2\\libraries\\ESP8266mDNS\\src",

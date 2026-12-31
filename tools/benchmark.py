@@ -15,12 +15,20 @@ parser.add_argument("--jobs", type=int, default=1, choices=range(1, 33), metavar
 args = parser.parse_args()
 if root.name != "pu850-esp" or any((root / name).exists() for name in ("~secrets.h", "~local.h")):
     raise SystemExit("Use a clean pu850-esp checkout without private or generated headers.")
+server = root / "external/ESPAsyncWebServer"
+if not (server / ".git").exists():
+    subprocess.run(["git", "submodule", "update", "--init", "--depth", "1", "--",
+                    "external/ESPAsyncWebServer"], cwd=root, check=True)
+if not (server / "src/AsyncUpnpMethods.h").is_file() or subprocess.run(
+        ["git", "diff", "--quiet", "--ignore-submodules=none", "--",
+         "external/ESPAsyncWebServer"], cwd=root).returncode:
+    raise SystemExit("Check the ESPAsyncWebServer submodule and its pinned commit.")
 profile = (root / "sketch.yaml").read_text(encoding="utf-8")
 fqbn = re.search(r"(?m)^\s+fqbn: (.+)$", profile).group(1).strip()
 build = root / "Build" / "benchmark"
 build.mkdir(parents=True, exist_ok=True)
 cli = ["arduino-cli", "compile", "--fqbn", fqbn, "--jobs", str(args.jobs),
-       "--library", str(root / "ThirdParty" / "ESP_Async_WebServer"),
+       "--library", str(server),
        "--build-property", "build.extra_flags=-Wall -DARDUINO_CLI -DUSE_LOCALH",
        "--build-path", str(build / "cache"), "--output-dir", str(build / "result")]
 os.environ["ARDUINO_UPDATER_ENABLE_NOTIFICATION"] = "false"

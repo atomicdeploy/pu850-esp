@@ -53,6 +53,13 @@ Linux/CI:
 ```
 
 The Rayan profile is the source default. `EXTRA_BUILD_FLAGS` can override
-individual `FW_*` identity and feature values. Both scripts require and force
-the vendored ESP Async WebServer because its GENA method support is part of the
-BinaryLight implementation.
+individual `FW_*` identity and feature values. Both build scripts select the same UPnP and GENA method implementation.
+
+The build uses [AtomicDeploy/ESPAsyncWebServer](https://github.com/atomicdeploy/ESPAsyncWebServer)
+at the exact commit recorded by the Git submodule in `external/ESPAsyncWebServer`.
+Use Git and clone with `--recurse-submodules` for offline builds. A normal first
+build initializes the dependency if missing. After a branch or pin change,
+inspect local changes and run `git submodule update --init -- external/ESPAsyncWebServer`.
+Avoid `--remote` because it bypasses the selected revision. For direct Arduino
+profile builds and host tests, initialize the submodule first. Run
+`python3 -B tests/test_upnp_methods.py` to check the shared parser and adapters.

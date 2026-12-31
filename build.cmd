@@ -13,7 +13,7 @@ for /F "tokens=1-4 delims=:.," %%a in ("%time%") do set startTime=%%a:%%b:%%c.%%
 set VSCA_WORKSPACE_DIR=%~dp0
 set VSCA_BUILD_DIR=%VSCA_WORKSPACE_DIR%\Build
 set VSCA_SKETCH=ASA0002E.ino
-set VSCA_ASYNC_WEBSERVER_LIBRARY=%VSCA_WORKSPACE_DIR%\ThirdParty\ESP_Async_WebServer
+set VSCA_ASYNC_WEBSERVER_LIBRARY=%VSCA_WORKSPACE_DIR%\external\ESPAsyncWebServer
 
 set log_file=%VSCA_WORKSPACE_DIR%\build.log
 
@@ -49,7 +49,7 @@ if errorlevel 1 exit /b 1
 if defined help_requested exit /b 0
 
 :: List of commands to check
-set commands=powershell hostname whoami arduino-cli gzip md5sum touch sed ls
+set commands=git powershell hostname whoami arduino-cli gzip md5sum touch sed ls
 
 :: Loop through each command and check if it's in the PATH
 for %%c in (%commands%) do (
@@ -67,8 +67,17 @@ if errorlevel 1 (
 
 call :displayInfo "Building %VSCA_SKETCH%"
 
-if not exist "%VSCA_ASYNC_WEBSERVER_LIBRARY%\library.properties" (
-	call :displayError "Vendored ESP Async WebServer with GENA support is missing!"
+if not exist "%VSCA_ASYNC_WEBSERVER_LIBRARY%\.git" (
+	git submodule update --init --depth 1 -- external/ESPAsyncWebServer
+	if errorlevel 1 exit /b 1
+)
+git diff --quiet --ignore-submodules=none -- external/ESPAsyncWebServer
+if errorlevel 1 (
+	call :displayError "ESPAsyncWebServer differs from the project pin. Check local changes before updating the submodule."
+	exit /b 1
+)
+if not exist "%VSCA_ASYNC_WEBSERVER_LIBRARY%\src\AsyncUpnpMethods.h" (
+	call :displayError "The pinned ESPAsyncWebServer submodule is incomplete."
 	exit /b 1
 )
 
