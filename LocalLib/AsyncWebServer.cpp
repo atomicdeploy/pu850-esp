@@ -1,117 +1,141 @@
 #include "../ASA0002E.h"
-
 #include "AsyncWebServer.h"
 
-inline void handleWebSocketMessage(AsyncWebSocket *server, AsyncWebSocketClient *client, void *arg, uint8_t *data, size_t len)
-{
-	AwsFrameInfo *info = (AwsFrameInfo*)arg;
+namespace {
 
-	// the whole message is in a single frame and we got all of its data
-	if (info->final && info->index == 0 && info->len == len)
-	{
-		if (info->opcode == WS_TEXT) {
-			data[len] = 0;
-			// os_printf("%s\n", (char*)data);
-		} else {
-			// for (size_t i = 0; i < info->len; i++)
-			// {
-			// 	os_printf("%02x ", data[i]);
-			// }
-			// os_printf("\n");
-		}
+constexpr size_t WS_COMMAND_LIMIT = 64;
+constexpr size_t WS_INPUT_SLOT_COUNT = 8;
+
+struct WebSocketInputState {
+	bool used = false;
+	bool rejected = false;
+	uint32_t clientId = 0;
+	String text;
+};
+
+WebSocketInputState inputStates[WS_INPUT_SLOT_COUNT];
+
+WebSocketInputState *findInputState(uint32_t clientId, bool create) {
+	WebSocketInputState *available = nullptr;
+
+	for (WebSocketInputState &state : inputStates) {
+		if (state.used && state.clientId == clientId) return &state;
+		if (!state.used && available == nullptr) available = &state;
 	}
 
-	// message is comprised of multiple frames or the frame is split into multiple packets
-	else
-	{
-		if (info->index == 0)
-		{
-			// if(info->num == 0)
-			// 	os_printf("ws[%s][%u] %s-message start\n", server->url(), client->id(), (info->message_opcode == WS_TEXT)?"text":"binary");
-			// os_printf("ws[%s][%u] frame[%u] start[%llu]\n", server->url(), client->id(), info->num, info->len);
-		}
+	if (!create || available == nullptr) return nullptr;
 
-		// os_printf("ws[%s][%u] frame[%u] %s[%llu - %llu]: ", server->url(), client->id(), info->num, (info->message_opcode == WS_TEXT)?"text":"binary", info->index, info->index + len);
+	available->used = true;
+	available->rejected = false;
+	available->clientId = clientId;
+	available->text = "";
+	available->text.reserve(WS_COMMAND_LIMIT);
+	return available;
+}
 
-		if (info->message_opcode == WS_TEXT) {
-			data[len] = 0;
-			// os_printf("%s\n", (char*)data);
+void releaseInputState(uint32_t clientId) {
+	WebSocketInputState *state = findInputState(clientId, false);
+	if (state == nullptr) return;
+
+	state->used = false;
+	state->rejected = false;
+	state->clientId = 0;
+	state->text = "";
+}
+
+void handleWebSocketMessage(
+	AsyncWebSocketClient *client,
+	const AwsFrameInfo *info,
+	const uint8_t *data,
+	size_t length
+) {
+	if (client == nullptr || info == nullptr || data == nullptr) return;
+
+	if (info->message_opcode != WS_TEXT) {
+		client->text("error:text-commands-only");
+		return;
+	}
+
+	WebSocketInputState *state = findInputState(client->id(), true);
+	if (state == nullptr) {
+		client->text("error:input-capacity");
+		return;
+	}
+
+	if (info->num == 0 && info->index == 0) {
+		state->text = "";
+		state->rejected = false;
+	}
+
+	if (!state->rejected) {
+		if (state->text.length() + length > WS_COMMAND_LIMIT) {
+			state->rejected = true;
+			state->text = "";
 		} else {
-			// for (size_t i = 0; i < len; i++)
-			// {
-			// 	os_printf("%02x ", data[i]);
-			// }
-			// os_printf("\n");
-		}
-
-		if ((info->index + len) == info->len)
-		{
-			// os_printf("ws[%s][%u] frame[%u] end[%llu]\n", server->url(), client->id(), info->num, info->len);
-			if (info->final)
-			{
-				// os_printf("ws[%s][%u] %s-message end\n", server->url(), client->id(), (info->message_opcode == WS_TEXT)?"text":"binary");
+			for (size_t index = 0; index < length; ++index) {
+				state->text += static_cast<char>(data[index]);
 			}
 		}
 	}
 
-	onWsReceivedCommand(client, reinterpret_cast<const char*>(data));
+	const bool frameComplete = info->index + length == info->len;
+	if (!info->final || !frameComplete) return;
+
+	if (state->rejected) {
+		client->text("error:command-too-long");
+	} else {
+		onWsReceivedCommand(
+			client,
+			reinterpret_cast<const uint8_t *>(state->text.c_str()),
+			state->text.length()
+		);
+	}
+
+	state->text = "";
+	state->rejected = false;
 }
 
-inline void onWebSocketEvent(AsyncWebSocket *server, AsyncWebSocketClient *client, AwsEventType type, void *arg, uint8_t *data, size_t len)
-{
-	switch (type)
-	{
+void onEvent(
+	AsyncWebSocket *server,
+	AsyncWebSocketClient *client,
+	AwsEventType type,
+	void *arg,
+	uint8_t *data,
+	size_t length
+) {
+	switch (type) {
 		case WS_EVT_CONNECT:
-			os_printf("WebSocket client #%u connected from IP: %s\n", client->id(), client->remoteIP().toString().c_str());
+			findInputState(client->id(), true);
+			client->text("server:" FW_WEBSOCKET_SERVER_ID "_OK");
+			client->text(relayState == HIGH ? "ON" : "OFF");
 			client->ping();
 			break;
 
 		case WS_EVT_DISCONNECT:
-			os_printf("WebSocket client #%u disconnected\n", client->id());
+			releaseInputState(client->id());
 			break;
 
 		case WS_EVT_DATA:
-			handleWebSocketMessage(server, client, arg, data, len);
-			break;
-
-		case WS_EVT_PING:
-			os_printf("WebSocket [%s] client #%u ping(%u): %s\n", server->url(), client->id(), len, (len)?(char*)data:"");
+			handleWebSocketMessage(
+				client,
+				static_cast<const AwsFrameInfo *>(arg),
+				data,
+				length
+			);
 			break;
 
 		case WS_EVT_PONG:
-			os_printf("WebSocket [%s] client #%u pong(%u): %s\n", server->url(), client->id(), len, (len)?(char*)data:"");
-			break;
-
+		case WS_EVT_PING:
 		case WS_EVT_ERROR:
-			os_printf("WebSocket [%s] client #%u error(%u): %s\n", server->url(), client->id(), *((uint16_t*)arg), (char*)data);
 			break;
 	}
+
+	(void)server;
 }
 
-AsyncMiddlewareFunction wsMiddleware([](AsyncWebServerRequest* request, ArMiddlewareNext next) {
-	if (ws.count() >= MAX_WS_CLIENTS) {
-		// too many clients - answer back immediately and stop processing next middlewares and handler
-		request->send(503, "text/plain", "device is busy");
-	} else {
-		// process next middleware and at the end the handler
-		next();
-	}
-});
+} // namespace
 
-void initWebSocket()
-{
-	ws.onEvent(onWebSocketEvent);
-	server->addHandler(&ws).addMiddleware(&wsMiddleware);
+void initWebSocket() {
+	ws.onEvent(onEvent);
+	server->addHandler(&ws);
 }
-
-/*
-String processor(const String& var)
-{
-	if (var == "HELLO_FROM_TEMPLATE")
-	{
-		return F("Hello world!");
-	}
-
-	return String();
-}
-*/

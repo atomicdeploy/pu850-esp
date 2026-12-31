@@ -1,5 +1,7 @@
 #include "MNDP.h"
 
+String firmwareVersion = "";
+
 // add a TLV to the buffer
 unsigned int addTlv(uint8_t *buffer, uint8_t type, uint8_t length, const void *value) {
 	unsigned int i = 0;
@@ -55,7 +57,7 @@ void sendMNDP() {
 	offset += addTlv(buffer + offset, TLV_TYPE_IDENTITY, strlen(identity), identity);
 
 	// Add Version TLV
-	const char *version = strnlen(E_MainVersion, sizeof(E_MainVersion)) == 0 ? firmwareVersion.c_str() : E_MainVersion;
+	const char *version = firmwareVersion.c_str();
 	offset += addTlv(buffer + offset, TLV_TYPE_VERSION, strlen(version), version);
 
 	// Add Platform TLV
@@ -66,7 +68,7 @@ void sendMNDP() {
 	const uint32_t uptime = millis() / 1000;
 	offset += addTlv(buffer + offset, TLV_TYPE_UPTIME, sizeof(uptime), &uptime);
 
-	String serialNumber = String(E_SerialNumber == ErrorNum_ || E_SerialNumber >= UnDefinedNum_ ? String("Unknown") : String(E_SerialNumber));
+	const String serialNumber = getDeviceSerialNumber();
 
 	// Add Software-ID TLV
 	const char *software_id = serialNumber.c_str();

@@ -60,5 +60,9 @@ if exist "%VSCA_BUILD_DIR%\%VSCA_SKETCH%.bin.md5" del "%VSCA_BUILD_DIR%\%VSCA_SK
 :: clean up old h file
 if exist "%VSCA_BUILD_DIR%\sketch\%h_file%" del "%VSCA_BUILD_DIR%\sketch\%h_file%" /f /q /a >nul 2>&1
 
+:: Arduino copies every sketch header into Build\sketch. A private token header
+:: must never survive from an earlier build, even though Build is gitignored.
+if exist "%VSCA_BUILD_DIR%\sketch\~secrets.h" del "%VSCA_BUILD_DIR%\sketch\~secrets.h" /f /q /a >nul 2>&1
+
 :: change the h file's timestamp to the main file
 :: touch -c --reference="%VSCA_BUILD_DIR%\%VSCA_SKETCH%.bin" "%h_file%"

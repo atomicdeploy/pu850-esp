@@ -1,17 +1,9 @@
 #pragma once
 
-/**
- * @file defines.h
- * @brief Common definitions and configuration includes for the PU850 ESP firmware
- *
- * This file includes shared type definitions, constants, and protocol definitions
- * used across the firmware. It conditionally includes the build-time generated
- * local header when USE_LOCALH is defined.
- */
-
 #include <Arduino.h>
+#include <stdint.h>
 
-#ifdef USE_LOCALH
+#if __has_include("~local.h")
 #include "~local.h"
 #endif
 
@@ -23,20 +15,58 @@
 #include "~secrets.h"
 #endif
 
-#include "ProductConfig.h"
-
 /*
- * Keep the historical ShellOnSerial switch while also accepting a numeric
- * build flag that is easier to pass from CI and cross-platform build tools.
+ * Unlike the shared PU850 firmware, this downstream implements the complete
+ * BinaryLight SwitchPower SOAP/GENA service and may therefore advertise it.
  */
-#if defined(SHELL_ON_SERIAL) && SHELL_ON_SERIAL && !defined(ShellOnSerial)
-#define ShellOnSerial
+#ifndef FW_UPNP_SERVICE_TYPE
+#define FW_UPNP_SERVICE_TYPE "urn:schemas-upnp-org:service:SwitchPower:1"
 #endif
 
-// Include shared definitions from the Temp directory
-// These files contain type definitions, constants, and protocol specifications
-// shared with the main PU unit firmware.
-#include "Temp/CommonDefine.h"
-#include "Temp/Always.h"
-#include "Temp/ESP_Master_Common.h"
-#include "Temp/ChartIndex.h"
+#include "ProductConfig.h"
+
+using C8 = char;
+using U8 = uint8_t;
+using S8 = int8_t;
+using U16 = uint16_t;
+using S16 = int16_t;
+using U32 = uint32_t;
+using S32 = int32_t;
+
+constexpr bool NotOK_ = false;
+constexpr bool OK_ = true;
+constexpr C8 Null_ = '\0';
+constexpr U32 ErrorNum_ = UINT32_MAX;
+
+// Retained network-state values are part of the diagnostics surface, not the
+// removed PU850 serial protocol.
+constexpr U8 NetStatus_UnDefined_ = 0;
+constexpr U8 NetStatus_OK_ = 1;
+constexpr U8 NetStatus_Disconnected_ = 2;
+constexpr U8 NetStatus_Connecting_ = 3;
+constexpr U8 NetStatus_NotFound_ = 4;
+constexpr U8 NetStatus_WrongPassword_ = 5;
+constexpr U8 NetStatus_ConnectFail_ = 6;
+constexpr U8 NetStatus_Idle_ = 7;
+
+// ESP8266 SDK buffers can contain a full 32-byte SSID without a trailing NUL
+// and a 64-byte PSK. Keep one extra byte in our persisted representation so
+// every value is safe to use as a C string after it has been length-bounded.
+constexpr size_t LAMP_HOSTNAME_CAPACITY = 25;
+constexpr size_t LAMP_SSID_CAPACITY = 33;
+constexpr size_t LAMP_PASSWORD_CAPACITY = 65;
+constexpr size_t LAMP_SSID_MAX_LENGTH = LAMP_SSID_CAPACITY - 1;
+constexpr size_t LAMP_PASSWORD_MAX_LENGTH = LAMP_PASSWORD_CAPACITY - 1;
+constexpr uint32_t LAMP_SERIAL_BAUD = 115200;
+
+#define SetBit(value, bit) ((value) |= (1U << (bit)))
+#define ClearBit(value, bit) ((value) &= ~(1U << (bit)))
+#define BitIsSet(value, bit) (((value) & (1U << (bit))) != 0)
+
+#ifndef BUILD_USERNAME
+#define BUILD_USERNAME "Unknown"
+#endif
+
+#ifndef BUILD_HOSTNAME
+#define BUILD_HOSTNAME "Unknown"
+#endif

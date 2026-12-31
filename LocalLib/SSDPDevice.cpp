@@ -29,25 +29,46 @@ SSDPDeviceClass::SSDPDeviceClass() :
 		(uint16_t) ((chipId >>  8) & 0xff),
 		(uint16_t)   chipId        & 0xff);
 
-	// CONFIGID identifies the description shape, not a particular boot. Keep it
-	// deterministic and inside the UPnP-defined 24-bit range.
+	recomputeConfigId();
+
+	clearQueue();
+}
+
+void SSDPDeviceClass::recomputeConfigId() {
+	// CONFIGID identifies the complete description shape, not a particular
+	// boot. Hash every value that can change description.xml so runtime
+	// friendly-name changes are advertised with a different 24-bit ID.
 	uint32_t configHash = 2166136261UL;
 	const char *identity[] = {
-		FW_UPNP_DEVICE_TYPE,
-		FW_UPNP_SERVICE_TYPE,
-		FW_PRODUCT_MODEL_NAME,
-		FW_MANUFACTURER_NAME
+		m_schemaURL,
+		m_uuid,
+		m_deviceType,
+		m_friendlyName,
+		m_serialNumber,
+		m_presentationURL,
+		m_manufacturer,
+		m_manufacturerURL,
+		m_modelName,
+		m_modelURL,
+		m_modelNumber,
+		FW_PRODUCT_DESCRIPTION,
+		FW_UPNP_SERVICE_TYPE
 	};
 	for (const char *value : identity) {
-		while (*value) {
+		while (value != nullptr && *value) {
 			configHash ^= static_cast<uint8_t>(*value++);
 			configHash *= 16777619UL;
 		}
+		configHash ^= 0xffU;
+		configHash *= 16777619UL;
 	}
+	configHash ^= static_cast<uint8_t>(m_port & 0xffU);
+	configHash *= 16777619UL;
+	configHash ^= static_cast<uint8_t>((m_port >> 8U) & 0xffU);
+	configHash *= 16777619UL;
+
 	m_configId = configHash & 0x00ffffffUL;
 	if (m_configId == 0) m_configId = 1;
-
-	clearQueue();
 }
 
 SSDPDeviceClass::~SSDPDeviceClass() {
@@ -788,54 +809,67 @@ IPAddress SSDPDeviceClass::activeInterfaceIP() const {
 
 void SSDPDeviceClass::setSchemaURL(const char *url) {
 	strlcpy(m_schemaURL, url, sizeof(m_schemaURL));
+	recomputeConfigId();
 }
 
 void SSDPDeviceClass::setHTTPPort(uint16_t port) {
 	m_port = port;
+	recomputeConfigId();
 }
 
 void SSDPDeviceClass::setDeviceType(const char *deviceType) {
 	strlcpy(m_deviceType, deviceType, sizeof(m_deviceType));
+	recomputeConfigId();
 }
 
 void SSDPDeviceClass::setUUID(const char *uuid) {
 	snprintf_P(m_uuid, sizeof(m_uuid), PSTR("%s"), uuid);
+	recomputeConfigId();
 }
 
 void SSDPDeviceClass::setName(const char *name) {
 	strlcpy(m_friendlyName, name, sizeof(m_friendlyName));
+	recomputeConfigId();
 }
 
 void SSDPDeviceClass::setURL(const char *url) {
 	strlcpy(m_presentationURL, url, sizeof(m_presentationURL));
+	recomputeConfigId();
 }
 
 void SSDPDeviceClass::setSerialNumber(const char *serialNumber) {
 	strlcpy(m_serialNumber, serialNumber, sizeof(m_serialNumber));
+	recomputeConfigId();
 }
 
 void SSDPDeviceClass::setSerialNumber(const uint32_t serialNumber) {
 	snprintf(m_serialNumber, sizeof(uint32_t) * 2 + 1, "%08X", serialNumber);
+	recomputeConfigId();
 }
 
 void SSDPDeviceClass::setModelName(const char *name) {
 	strlcpy(m_modelName, name, sizeof(m_modelName));
+	recomputeConfigId();
 }
 
 void SSDPDeviceClass::setModelNumber(const char *num) {
 	strlcpy(m_modelNumber, num, sizeof(m_modelNumber));
+	recomputeConfigId();
 }
 
 void SSDPDeviceClass::setModelURL(const char *url) {
 	strlcpy(m_modelURL, url, sizeof(m_modelURL));
+	recomputeConfigId();
 }
 
 void SSDPDeviceClass::setManufacturer(const char *name) {
 	strlcpy(m_manufacturer, name, sizeof(m_manufacturer));
+	recomputeConfigId();
 }
 
 void SSDPDeviceClass::setManufacturerURL(const char *url) {
 	strlcpy(m_manufacturerURL, url, sizeof(m_manufacturerURL));
+	recomputeConfigId();
 }
 
 void SSDPDeviceClass::setTTL(const uint8_t ttl) {

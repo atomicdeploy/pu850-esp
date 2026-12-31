@@ -1,17 +1,11 @@
 #pragma once
 
-/*
- * ESPTelnet includes ESP8266WebServer.h. Pull the async server's HTTP method
- * definitions in first, then suppress the conflicting synchronous header.
- */
-#include <ESPAsyncWebServer.h>
-#ifndef ESP8266WEBSERVER_H
-#define ESP8266WEBSERVER_H
-#endif
-
 #include "../ASA0002E.h"
 #include <ESP8266WiFi.h>
+
+#define ESP8266WEBSERVER_H
 #include <ESPTelnet.h>
+#include <EscapeCodes.h>
 
 #define TELNET_SE   0xF0
 #define TELNET_SB   0xFA
@@ -32,12 +26,14 @@ enum TelnetInputState : U8 {
 	TelnetState_SubnegotiationIAC,
 };
 
-extern bool Telnet_Initialized;
-extern U16 Telnet_Port;
-extern ESPTelnet telnet;
+bool Telnet_Initialized = false;
+U16 Telnet_Port = 23;
+ESPTelnet telnet;
+EscapeCodes ansi;
+
+TelnetInputState telnetInputState = TelnetState_Data;
+U8 telnetNegotiationCommand = 0;
+bool telnetGreetingPending = false;
 
 void TelnetProcessByte(U8 ch);
 void TelnetResetParser();
-bool Telnet_Setup();
-void Telnet_End();
-void Telnet_Service();

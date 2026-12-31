@@ -2,51 +2,25 @@
 #include "Shell.h"
 #include <ESP8266mDNS.h>
 
-bool Telnet_Initialized = false;
-U16 Telnet_Port = 23;
-ESPTelnet telnet;
-
-static bool telnetCallbacksConfigured = false;
-static bool telnetMdnsPublished = false;
-static bool telnetGreetingPending = false;
-static U16 telnetActivePort = 0;
-static TelnetInputState telnetInputState = TelnetState_Data;
-static U8 telnetNegotiationCommand = 0;
-
-static bool TelnetNetworkAvailable()
+static void TelnetSendNegotiation(U8 command, U8 option)
 {
-	return
-		WiFi.status() == WL_CONNECTED ||
-		WiFi.softAPIP().isSet();
-}
-
-static void TelnetSendNegotiation(U8 negotiation, U8 option)
-{
-	const U8 data[] = {TELNET_IAC, negotiation, option};
+	const U8 data[] = {TELNET_IAC, command, option};
 	telnet.write(data, sizeof(data));
 }
 
-static void TelnetNegotiate(U8 negotiation, U8 option)
+static void TelnetNegotiate(U8 command, U8 option)
 {
-	switch (negotiation) {
+	switch (command) {
 		case TELNET_DO:
-			if (
-				option == TELNET_OPTION_ECHO ||
-				option == TELNET_OPTION_SGA
-			) {
+			if (option == TELNET_OPTION_ECHO || option == TELNET_OPTION_SGA)
 				TelnetSendNegotiation(TELNET_WILL, option);
-			} else {
+			else
 				TelnetSendNegotiation(TELNET_WONT, option);
-			}
 			break;
 
 		case TELNET_DONT:
-			if (
-				option == TELNET_OPTION_ECHO ||
-				option == TELNET_OPTION_SGA
-			) {
+			if (option == TELNET_OPTION_ECHO || option == TELNET_OPTION_SGA)
 				TelnetSendNegotiation(TELNET_WONT, option);
-			}
 			break;
 
 		case TELNET_WILL:
@@ -63,11 +37,7 @@ static void TelnetNegotiate(U8 negotiation, U8 option)
 	}
 }
 
-static size_t TelnetShellWrite(
-	void *,
-	const U8 *data,
-	size_t size
-)
+static size_t TelnetShellWrite(void *, const U8 *data, size_t size)
 {
 	if (!telnet.isConnected() || data == nullptr || size == 0)
 		return 0;
@@ -77,14 +47,10 @@ static size_t TelnetShellWrite(
 
 static void TelnetShellClose(void *)
 {
-	/*
-	 * Mark the logical session closed before ESPTelnet invokes its disconnect
-	 * callback. This prevents ShellSubmitLine from drawing one last prompt.
-	 */
-	ShellDisconnect(TelnetShellSession);
-
 	if (telnet.isConnected())
 		telnet.disconnectClient(true);
+	else
+		ShellDisconnect(TelnetShellSession);
 }
 
 void TelnetResetParser()
@@ -99,7 +65,6 @@ static void TelnetSendGreeting()
 		return;
 
 	telnetGreetingPending = false;
-
 	// Server-side echo and character-at-a-time operation.
 	TelnetSendNegotiation(TELNET_WILL, TELNET_OPTION_ECHO);
 	TelnetSendNegotiation(TELNET_WILL, TELNET_OPTION_SGA);
@@ -111,22 +76,14 @@ static void TelnetSendGreeting()
 		ansi.setFG(ANSI_BRIGHT_GREEN).c_str()
 	);
 
-	String welcome = "Welcome ";
-	welcome += telnet.getIP();
-	welcome += " to ";
-	welcome += FW_PRODUCT_NAME;
-
-	const String hostname = WiFi.hostname();
-	if (hostname.length() > 0)
-		welcome += " (" + hostname + ")";
-	welcome += "!";
-
+	const String welcome =
+		"Welcome " + telnet.getIP() + " to " + WiFi.hostname() + "!";
 	String_NewLine_ToShell(TelnetShellSession, welcome.c_str());
 	String_ToShell(TelnetShellSession, ansi.reset().c_str());
 	ShellNewPrompt(TelnetShellSession, false);
 }
 
-static void onTelnetConnect(String)
+void onTelnetConnect(String)
 {
 	TelnetResetParser();
 	ShellInitialize(
@@ -136,31 +93,30 @@ static void onTelnetConnect(String)
 		TelnetShellClose
 	);
 
-	/*
-	 * ESPTelnet invokes onConnect before it marks the socket connected, then
-	 * drains all input waiting at that instant. Defer negotiation and visible
-	 * output until Telnet_Service regains control after telnet.loop().
-	 */
+	// ESPTelnet drains its receive buffer for 50 ms after the connect callback.
+	// Sending a prompt from this callback invites fast clients to answer before
+	// that drain and silently lose their first command. Defer all visible output
+	// until Telnet_Service() regains control after telnet.loop().
 	telnetGreetingPending = true;
 }
 
-static void onTelnetDisconnect(String)
+void onTelnetDisconnect(String)
 {
 	telnetGreetingPending = false;
 	TelnetResetParser();
 	ShellDisconnect(TelnetShellSession);
 }
 
-static void onTelnetReconnect(String ip)
+void onTelnetReconnect(String ip)
 {
 	onTelnetConnect(ip);
 }
 
-static void onTelnetConnectionAttempt(String)
+void onTelnetConnectionAttempt(String)
 {
 }
 
-static void onTelnetInput(String input)
+void onTelnetInput(String input)
 {
 	const size_t length = input.length();
 
@@ -172,10 +128,11 @@ void TelnetProcessByte(U8 ch)
 {
 	switch (telnetInputState) {
 		case TelnetState_Data:
-			if (ch == TELNET_IAC)
+			if (ch == TELNET_IAC) {
 				telnetInputState = TelnetState_IAC;
-			else
+			} else {
 				ShellService(TelnetShellSession, ch);
+			}
 			break;
 
 		case TelnetState_IAC:
@@ -194,12 +151,11 @@ void TelnetProcessByte(U8 ch)
 					break;
 
 				case TELNET_SB:
-					telnetInputState =
-						TelnetState_Subnegotiation;
+					telnetInputState = TelnetState_Subnegotiation;
 					break;
 
 				default:
-					// Ignore simple commands such as NOP and GA.
+					// Ignore simple Telnet commands such as NOP and GA.
 					telnetInputState = TelnetState_Data;
 					break;
 			}
@@ -212,10 +168,8 @@ void TelnetProcessByte(U8 ch)
 			break;
 
 		case TelnetState_Subnegotiation:
-			if (ch == TELNET_IAC) {
-				telnetInputState =
-					TelnetState_SubnegotiationIAC;
-			}
+			if (ch == TELNET_IAC)
+				telnetInputState = TelnetState_SubnegotiationIAC;
 			break;
 
 		case TelnetState_SubnegotiationIAC:
@@ -227,78 +181,47 @@ void TelnetProcessByte(U8 ch)
 	}
 }
 
-static void TelnetConfigureCallbacks()
+bool Telnet_Setup()
 {
-	if (telnetCallbacksConfigured)
-		return;
-
 	telnet.onConnect(onTelnetConnect);
 	telnet.onConnectionAttempt(onTelnetConnectionAttempt);
 	telnet.onReconnect(onTelnetReconnect);
 	telnet.onDisconnect(onTelnetDisconnect);
 	telnet.onInputReceived(onTelnetInput);
 	telnet.setLineMode(false);
-	telnetCallbacksConfigured = true;
-}
 
-bool Telnet_Setup()
-{
-	TelnetConfigureCallbacks();
-
-	if (
-		Telnet_Initialized &&
-		telnetActivePort == Telnet_Port
-	) {
-		return true;
-	}
-
-	if (Telnet_Initialized)
-		Telnet_End();
-
-	if (!TelnetNetworkAvailable())
-		return false;
-
-	Telnet_Initialized = telnet.begin(Telnet_Port, false);
-	if (!Telnet_Initialized)
-		return false;
-
-	telnetActivePort = Telnet_Port;
-	MDNS.addService("telnet", "tcp", Telnet_Port);
-	telnetMdnsPublished = true;
-	return true;
+	return telnet.begin(Telnet_Port);
 }
 
 void Telnet_End()
 {
-	const bool wasInitialized = Telnet_Initialized;
+	if (Telnet_Initialized)
+		telnet.stop();
+
 	Telnet_Initialized = false;
-	telnetActivePort = 0;
 	telnetGreetingPending = false;
-
-	if (wasInitialized)
-		telnet.stop(true);
-
 	TelnetResetParser();
 	ShellDisconnect(TelnetShellSession);
-
-	if (telnetMdnsPublished) {
-		MDNS.removeService("telnet");
-		telnetMdnsPublished = false;
-	}
+	MDNS.removeService("telnet");
 }
 
 void Telnet_Service()
 {
-	if (!TelnetNetworkAvailable()) {
-		Telnet_End();
+	const bool networkAvailable =
+		WiFi.status() == WL_CONNECTED || WiFi.softAPIP().isSet();
+
+	if (!networkAvailable) {
+		if (Telnet_Initialized)
+			Telnet_End();
 		return;
 	}
 
-	if (
-		!Telnet_Initialized ||
-		telnetActivePort != Telnet_Port
-	) {
-		Telnet_Setup();
+	if (!Telnet_Initialized) {
+		Telnet_Initialized = Telnet_Setup();
+
+		if (Telnet_Initialized)
+			MDNS.addService("telnet", "tcp", Telnet_Port);
+
 		return;
 	}
 

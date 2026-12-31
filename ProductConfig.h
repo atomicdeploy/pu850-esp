@@ -4,19 +4,22 @@
  * @file ProductConfig.h
  * @brief Compile-time product identity and shared firmware feature defaults.
  *
- * Every value may be overridden by a compiler -D flag or by a generated local
- * header included before this file. Keeping product identity here prevents
- * discovery, HTTP, WebSocket, and tooling strings from drifting independently.
+ * Non-secret values may be overridden by a compiler -D flag. Secrets belong
+ * in an ignored private header included before this file; command-line
+ * definitions can leak through process listings and build logs. Keeping
+ * product identity here prevents discovery, HTTP, WebSocket, and tooling
+ * strings from drifting independently.
  */
 
-#define FW_PRODUCT_PROFILE_PU850      1
 #define FW_PRODUCT_PROFILE_RAYAN_LAMP 2
 
 #ifndef FW_PRODUCT_PROFILE
-#define FW_PRODUCT_PROFILE FW_PRODUCT_PROFILE_PU850
+#define FW_PRODUCT_PROFILE FW_PRODUCT_PROFILE_RAYAN_LAMP
 #endif
 
-#if FW_PRODUCT_PROFILE == FW_PRODUCT_PROFILE_RAYAN_LAMP
+#if FW_PRODUCT_PROFILE != FW_PRODUCT_PROFILE_RAYAN_LAMP
+#error "Only the Rayan Lamp profile is supported here"
+#endif
 
 #ifndef FW_PRODUCT_ID
 #define FW_PRODUCT_ID "rayanlamp"
@@ -31,13 +34,16 @@
 #define FW_PRODUCT_MODEL_NAME "RayanLamp"
 #endif
 #ifndef FW_PRODUCT_MODEL_URL
-#define FW_PRODUCT_MODEL_URL ""
+#define FW_PRODUCT_MODEL_URL "http://rayanlamp.local/"
 #endif
 #ifndef FW_MANUFACTURER_NAME
 #define FW_MANUFACTURER_NAME "Rayan's Lamp"
 #endif
 #ifndef FW_MANUFACTURER_URL
-#define FW_MANUFACTURER_URL ""
+#define FW_MANUFACTURER_URL "http://rayanlamp.local/"
+#endif
+#ifndef FW_PRESENTATION_URL
+#define FW_PRESENTATION_URL "http://rayanlamp.local/"
 #endif
 #ifndef FW_HTTP_SERVER_NAME
 #define FW_HTTP_SERVER_NAME "RayanLamp"
@@ -54,52 +60,15 @@
 #ifndef FW_UPNP_DEVICE_TYPE
 #define FW_UPNP_DEVICE_TYPE "urn:schemas-upnp-org:device:BinaryLight:1"
 #endif
-
-#elif FW_PRODUCT_PROFILE == FW_PRODUCT_PROFILE_PU850
-
-#ifndef FW_PRODUCT_ID
-#define FW_PRODUCT_ID "pu850"
-#endif
-#ifndef FW_PRODUCT_NAME
-#define FW_PRODUCT_NAME "PU850"
-#endif
-#ifndef FW_PRODUCT_DESCRIPTION
-#define FW_PRODUCT_DESCRIPTION "PU850 Indicator Device"
-#endif
-#ifndef FW_PRODUCT_MODEL_NAME
-#define FW_PRODUCT_MODEL_NAME "PU850"
-#endif
-#ifndef FW_PRODUCT_MODEL_URL
-#define FW_PRODUCT_MODEL_URL "https://pandcaspian.com/%D8%A7%D9%86%D8%AF%DB%8C%DA%A9%D8%A7%D8%AA%D9%88%D8%B1/"
-#endif
-#ifndef FW_MANUFACTURER_NAME
-#define FW_MANUFACTURER_NAME "Pand Caspian"
-#endif
-#ifndef FW_MANUFACTURER_URL
-#define FW_MANUFACTURER_URL "https://pandcaspian.com/"
-#endif
-#ifndef FW_HTTP_SERVER_NAME
-#define FW_HTTP_SERVER_NAME "PU850"
-#endif
-#ifndef FW_WEBSOCKET_SERVER_ID
-#define FW_WEBSOCKET_SERVER_ID "PU850"
-#endif
-#ifndef FW_MNDP_PLATFORM
-#define FW_MNDP_PLATFORM FW_MANUFACTURER_NAME
-#endif
-#ifndef FW_MNDP_BOARD
-#define FW_MNDP_BOARD FW_PRODUCT_MODEL_NAME
-#endif
-#ifndef FW_UPNP_DEVICE_TYPE
-#define FW_UPNP_DEVICE_TYPE "urn:schemas-upnp-org:device:Basic:1"
-#endif
-
-#else
-#error "Unsupported FW_PRODUCT_PROFILE"
+#ifndef FW_PRODUCT_INDEX_TEXT
+#define FW_PRODUCT_INDEX_TEXT FW_PRODUCT_NAME "\n"
 #endif
 
 #ifndef FW_PRODUCT_INDEX_TEXT
 #define FW_PRODUCT_INDEX_TEXT FW_MANUFACTURER_NAME " " FW_PRODUCT_NAME "\n"
+#endif
+#ifndef FW_PRESENTATION_URL
+#define FW_PRESENTATION_URL "/"
 #endif
 
 /*

@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# Build script for PU850 ESP8266 firmware
+# Build script for shared-profile ESP8266 firmware
 # Bash equivalent of build.cmd for Linux/CI environments
 #
 # This script mirrors the functionality and style of the original Windows build.cmd
@@ -20,6 +20,7 @@ export VSCA_BUILD_DIR="${VSCA_WORKSPACE_DIR}/Build"
 # Keep the deployed OTA artifact name stable for existing consumers.
 export VSCA_SOURCE_SKETCH="pu850-esp.ino"
 export VSCA_SKETCH="ASA0002E.ino"
+export VSCA_ASYNC_WEBSERVER_LIBRARY="${VSCA_WORKSPACE_DIR}/ThirdParty/ESP_Async_WebServer"
 
 # Detect if we're running in CI environment
 IS_CI="${CI:-false}"
@@ -75,6 +76,17 @@ displaySuccess() {
 	echo -e "\033[92;1m[SUCCESS]\033[0m $1"
 }
 
+cleanupGeneratedHeaders() {
+	rm -f "${VSCA_WORKSPACE_DIR}/~local.h" 2>/dev/null
+	rm -f "${VSCA_BUILD_DIR}/sketch/~local.h" 2>/dev/null
+	rm -f "${VSCA_BUILD_DIR}/sketch/~secrets.h" 2>/dev/null
+}
+
+# Run on success, ordinary failure, and signals handled by Bash. The private
+# source header remains untouched; only generated metadata and staged copies
+# that may contain the bearer token are removed.
+trap cleanupGeneratedHeaders EXIT
+
 # ============================================================================
 # Helper functions
 # ============================================================================
@@ -99,15 +111,15 @@ compareVersions() {
 	# Returns: 0 if equal, 1 if first > second, 2 if first < second
 	local v1=($1)
 	local v2=($2)
-	
+
 	local major1=${v1[0]:-0}
 	local minor1=${v1[1]:-0}
 	local patch1=${v1[2]:-0}
-	
+
 	local major2=${v2[0]:-0}
 	local minor2=${v2[1]:-0}
 	local patch2=${v2[2]:-0}
-	
+
 	if [ "$major1" -gt "$major2" ]; then return 1; fi
 	if [ "$major1" -lt "$major2" ]; then return 2; fi
 	if [ "$minor1" -gt "$minor2" ]; then return 1; fi
@@ -122,35 +134,35 @@ ensureArduinoCliVersion() {
 	# arduino-cli version output format: "arduino-cli  Version: X.Y.Z Commit: ..."
 	# Extract just the version number
 	found_version=$(arduino-cli version 2>/dev/null | grep -oE 'Version:\s*[0-9]+\.[0-9]+\.[0-9]+' | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
-	
+
 	if [ -z "$found_version" ]; then
 		displayWarning "'arduino-cli version' returned an improper version string, skipping version check"
 		return 0
 	fi
-	
+
 	# Parse versions
 	local min_parts=($(parseVersion "$minimum_version"))
 	local found_parts=($(parseVersion "$found_version"))
-	
+
 	compareVersions "${min_parts[*]}" "${found_parts[*]}"
 	local result=$?
-	
+
 	if [ $result -eq 1 ]; then
 		displayError "The installed arduino-cli version is $found_version, but at least $minimum_version is required."
 		return 1
 	fi
-	
+
 	return 0
 }
 
 elapsedTime() {
 	local start_sec=$1
 	local end_sec=$2
-	
+
 	# Calculate elapsed time using awk (more portable than bc)
 	local elapsed
 	elapsed=$(awk "BEGIN {printf \"%.2f\", $end_sec - $start_sec}" 2>/dev/null || echo "0.00")
-	
+
 	echo -e "Elapsed Time: \033[93;1m${elapsed}s\033[0m total"
 }
 
@@ -161,15 +173,15 @@ prebuild() {
 	local username_var
 	local date_var
 	local time_var
-	
+
 	hostname_var=$(hostname 2>/dev/null || echo "unknown")
 	username_var=$(whoami 2>/dev/null || echo "ci")
 	date_var=$(date "+%m/%d/%Y")
 	time_var=$(date "+%H:%M:%S")
-	
+
 	# Delete file if exists
 	rm -f "$h_file" 2>/dev/null
-	
+
 	# Create new file with header
 	cat > "$h_file" << EOF
 #pragma once
@@ -188,10 +200,11 @@ EOF
 
 	# Clean up old checksum file
 	rm -f "${VSCA_BUILD_DIR}/${VSCA_SKETCH}.bin.md5" 2>/dev/null
-	
+
 	# Clean up old h file in build directory
 	rm -f "${VSCA_BUILD_DIR}/sketch/~local.h" 2>/dev/null
-	
+	rm -f "${VSCA_BUILD_DIR}/sketch/~secrets.h" 2>/dev/null
+
 	return 0
 }
 
@@ -205,15 +218,15 @@ parseArgs() {
 				echo -e "\033[93;1mOptions:\033[0m"
 				echo -e "\033[92;1m  --help\033[0m                Display this help message"
 				echo -e "\033[0m"
-				echo -e "\033[92;1m  --debug-tools\033[0m         Enable ASA debug tools for dumping variables using web server"
-				echo -e "\033[92;1m  --debug-on-serial\033[0m     Prints ESP debug messages on serial"
-				echo -e "\033[92;1m  --shell-on-serial\033[0m     Enable shell instead of the device UART protocol"
-				echo -e "\033[92;1m  --product-profile NAME\033[0m Select pu850 or rayanlamp identity defaults"
+				echo -e "\033[92;1m  --debug-tools\033[0m         Enable firmware debug tools"
+				echo -e "\033[92;1m  --debug-on-serial\033[0m     Print ESP diagnostics on serial"
+				echo -e "\033[92;1m  --shell-on-serial\033[0m     Enable the serial shell"
+				echo -e "\033[92;1m  --product-profile NAME\033[0m Select a shared identity profile; rayanlamp is the source default"
 				echo -e "\033[0m"
 				echo -e "\033[92;1m  --dump-profile\033[0m        Dump the Arduino build profile"
 				echo -e "\033[92;1m  --profile [profile]\033[0m   Use the specified Arduino build profile"
 				echo -e "\033[0m"
-				exit 1
+				exit 0
 				;;
 			--debug-tools)
 				build_flags="${build_flags} -DDebugTools"
@@ -233,9 +246,6 @@ parseArgs() {
 					exit 1
 				fi
 				case "$2" in
-					pu850)
-						build_flags="${build_flags} -DFW_PRODUCT_PROFILE=1"
-						;;
 					rayanlamp)
 						build_flags="${build_flags} -DFW_PRODUCT_PROFILE=2"
 						;;
@@ -281,14 +291,13 @@ parseArgs() {
 [ "${DEBUG_TOOLS}" = "1" ] && build_flags="${build_flags} -DDebugTools"
 [ "${DEBUG_ON_SERIAL}" = "1" ] && build_flags="${build_flags} -DDebugOnSerial"
 [ "${SHELL_ON_SERIAL}" = "1" ] && build_flags="${build_flags} -DShellOnSerial"
-[ "${PRODUCT_PROFILE}" = "pu850" ] && build_flags="${build_flags} -DFW_PRODUCT_PROFILE=1"
+if [ -n "$PRODUCT_PROFILE" ] && [ "$PRODUCT_PROFILE" != "rayanlamp" ]; then exit 1; fi
 [ "${PRODUCT_PROFILE}" = "rayanlamp" ] && build_flags="${build_flags} -DFW_PRODUCT_PROFILE=2"
 if [[ "${EXTRA_BUILD_FLAGS:-}" == *FW_OTA_BEARER_TOKEN* ]]; then
 	displayError "Do not pass FW_OTA_BEARER_TOKEN in EXTRA_BUILD_FLAGS; use ignored ~secrets.h."
 	exit 1
 fi
 [ -n "${EXTRA_BUILD_FLAGS:-}" ] && build_flags="${build_flags} ${EXTRA_BUILD_FLAGS}"
-unset FW_OTA_BEARER_TOKEN
 [ "${SKIP_LIBRARIES_DISCOVERY}" = "1" ] && arduino_cli_flags="${arduino_cli_flags} --skip-libraries-discovery"
 
 # Parse command line arguments
@@ -319,6 +328,11 @@ if [ "$VSCA_SOURCE_SKETCH" != "$expected_sketch" ] || [ ! -f "$VSCA_SOURCE_SKETC
 fi
 
 displayInfo "Building ${VSCA_SKETCH}"
+
+if [ ! -f "${VSCA_ASYNC_WEBSERVER_LIBRARY}/library.properties" ]; then
+	displayError "Vendored ESP Async WebServer with GENA support is missing!"
+	exit 1
+fi
 
 # Check if Build directory exists, if not, create it
 if [ ! -d "$VSCA_BUILD_DIR" ]; then
@@ -367,19 +381,20 @@ fi
 # Profile builds are isolated by Arduino CLI. Do not combine --profile with
 # classic --fqbn/--libraries flags; sketch.yaml owns those settings.
 build_target_flags="--fqbn esp8266:esp8266:generic:${board_params}"
-build_library_flags="--libraries \"${VSCA_WORKSPACE_DIR}/LocalLib\""
+build_library_flags="--library \"$VSCA_ASYNC_WEBSERVER_LIBRARY\" --libraries \"${VSCA_WORKSPACE_DIR}/LocalLib\""
 if [ -n "$arduino_profile" ]; then
 	build_target_flags="--profile \"${arduino_profile}\""
 	build_library_flags=""
 fi
-build_command="arduino-cli compile --verbose ${build_target_flags} --export-binaries --build-property compiler.cache_core=false --build-property mkbuildoptglobals.extra_flags=--no_cache_core --build-property build.opt.flags= --build-property build.extra_flags=\"-Wall ${build_flags}\" --build-path \"${VSCA_BUILD_DIR}\" ${build_library_flags} --jobs 0 --log-level trace --log-file \"${log_file}\" ${arduino_cli_flags} \"${VSCA_WORKSPACE_DIR}\""
+build_command="arduino-cli compile --verbose ${build_target_flags} --export-binaries --build-property build.opt.flags= --build-property build.extra_flags=\"-Wall ${build_flags}\" --build-path \"${VSCA_BUILD_DIR}\" ${build_library_flags} --jobs 0 --log-level trace --log-file \"${log_file}\" ${arduino_cli_flags} \"${VSCA_WORKSPACE_DIR}\""
 
 # Execute the build command with output filtering similar to PowerShell version
 prev_line=""
+set -o pipefail
 eval "$build_command" 2>&1 | while IFS= read -r line; do
 	# Skip verbose/useless lines (matching PowerShell -replace '^(...)', '[A' which moves cursor up, effectively hiding)
 	# These patterns match lines that are filtered out in the build.cmd PowerShell command
-	
+
 	# Filter lines starting with Arduino paths (tools, packages, internal) - these are verbose command lines
 	# On Windows: ~\AppData\Local\Arduino15\packages\... or ~\AppData\Local\Arduino15\internal\...
 	# On Linux: ~/.arduino15/packages/... or ~/.arduino15/staging/...
@@ -404,7 +419,7 @@ eval "$build_command" 2>&1 | while IFS= read -r line; do
 	   [[ "$line" =~ ^[[:space:]]+\^+$ ]]; then
 		continue
 	fi
-	
+
 	# Apply similar filtering as the PowerShell command in build.cmd
 	# Replace 'sketch' with 'project'
 	line="${line//sketch/project}"
@@ -429,7 +444,7 @@ eval "$build_command" 2>&1 | while IFS= read -r line; do
 	line=$(echo "$line" | sed 's#//#/#g')
 	# Replace -> with arrow (with leading spaces preserved, 2 spaces before arrow)
 	line=$(echo "$line" | sed 's/  ->/  →/g')
-	
+
 	# Colorize FQBN line - add a blank line before it for separation from [INFO] Building...
 	if [[ "$line" =~ ^FQBN: ]]; then
 		echo -e "\033[0m"
@@ -437,7 +452,7 @@ eval "$build_command" 2>&1 | while IFS= read -r line; do
 		prev_line="$line"
 		continue
 	fi
-	
+
 	# Colorize memory table lines starting with box-drawing characters (cyan)
 	# Matches: ║, ╠══, ╚══, etc.
 	if [[ "$line" =~ ^[║╠╚═] ]]; then
@@ -448,21 +463,21 @@ eval "$build_command" 2>&1 | while IFS= read -r line; do
 		prev_line="$line"
 		continue
 	fi
-	
+
 	# Colorize lines starting with . (green bold) - memory summary lines
 	if [[ "$line" =~ ^\. ]]; then
 		echo -e "\033[92;1m${line}\033[0m"
 		prev_line="$line"
 		continue
 	fi
-	
+
 	# Colorize library lines (dim)
 	if [[ "$line" =~ [Ll]ibrary ]]; then
 		echo -e "\033[90m${line}\033[0m"
 		prev_line="$line"
 		continue
 	fi
-	
+
 	# Colorize lines ending with ... (compilation steps)
 	# Add a newline before the section header for visual separation (if not already blank)
 	# Note: Use a reset ANSI code on the blank line to prevent GitHub Actions from collapsing it
@@ -474,13 +489,13 @@ eval "$build_command" 2>&1 | while IFS= read -r line; do
 		prev_line=">>..."
 		continue
 	fi
-	
+
 	# Track previous line for spacing decisions
 	prev_line="$line"
-	
+
 	# Print the line
 	echo "$line"
-done
+done || { displayError "Compilation failed"; exit 1; }
 
 # Change to build directory
 pushd "$VSCA_BUILD_DIR" > /dev/null
@@ -592,6 +607,7 @@ COMPRESSION_RATIO=${compressionRatio}
 FLASH_SIZE_MB=${flashSize}
 FLASH_USAGE_PCT=${totalUsage}
 BOARD_PARAMS='${board_params}'
+BUILD_FLAGS='${build_flags}'
 EOF
 	displayInfo "Build metadata exported to ${BUILD_INFO_FILE}"
 fi
