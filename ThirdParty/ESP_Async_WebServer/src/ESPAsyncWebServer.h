@@ -139,8 +139,8 @@ enum AsyncWebRequestMethodType : uint32_t {
   /* upnp */
   // HTTP_MSEARCH
   // HTTP_NOTIFY
-  HTTP_SUBSCRIBE = 1u << 24,
-  HTTP_UNSUBSCRIBE = 1u << 25,
+  HTTP_SUBSCRIBE = 1u << 25,
+  HTTP_UNSUBSCRIBE = 1u << 26,
 
   /* RFC-5789 */
   HTTP_PATCH = 1u << 20,
@@ -152,6 +152,9 @@ enum AsyncWebRequestMethodType : uint32_t {
   /* RFC-2068, section 19.6.1.2 */
   HTTP_LINK = 1u << 22,
   HTTP_UNLINK = 1u << 23,
+
+  /* RFC 10008 */
+  HTTP_QUERY = 1u << 24,
 
   /* icecast */
   // HTTP_SOURCE
@@ -363,9 +366,7 @@ public:
   AsyncWebHeader(const char *name, const char *value) : _name(name), _value(value) {}
   AsyncWebHeader(const String &name, const String &value) : _name(name), _value(value) {}
 
-#ifndef ESP8266
   [[deprecated("Use AsyncWebHeader::parse(data) instead")]]
-#endif
   AsyncWebHeader(const String &data)
     : AsyncWebHeader(parse(data)){};
 
@@ -397,12 +398,9 @@ public:
  * */
 
 typedef enum {
-  RCT_NOT_USED = -1,
-  RCT_DEFAULT = 0,
-  RCT_HTTP,
-  RCT_WS,
-  RCT_EVENT,
-  RCT_MAX
+  RCT_HTTP = 1,
+  RCT_WS = 2,
+  RCT_EVENT = 3
 } RequestedConnectionType;
 
 // this enum is similar to Arduino WebServer's AsyncAuthType and PsychicHttp
@@ -510,12 +508,27 @@ private:
 
   static bool _getEtag(File gzFile, char *eTag);
 
+  // Constructor is private to ensure factory is used to create shared_ptrs
+  AsyncWebServerRequest(AsyncWebServer *, AsyncClient *);
+
 public:
   File _tempFile;
   void *_tempObject;
 
-  AsyncWebServerRequest(AsyncWebServer *, AsyncClient *);
+  // Factory function
+  static std::shared_ptr<AsyncWebServerRequest> create(AsyncWebServer *server, AsyncClient *client) {
+    AsyncWebServerRequest *req = new (std::nothrow) AsyncWebServerRequest(server, client);
+    if (req) {
+      req->_this = std::shared_ptr<AsyncWebServerRequest>(req);  // store shared pointer to this request
+      return req->_this;
+    }
+    return {};  // empty shared_ptr
+  }
   ~AsyncWebServerRequest();
+
+  std::shared_ptr<AsyncWebServerRequest> shared_from_this() {
+    return _this;
+  }
 
   AsyncClient *client() {
     return _client;
@@ -526,6 +539,8 @@ public:
    * AsyncClient pointer will be abandoned in this instance,
    * the further ownership of the connection should be managed out of request's life-time scope
    * could be used for long lived connection like SSE or WebSockets
+   * This causes the request object to self-destruct; make sure you're holding a shared_ptr if
+   * you need to keep it alive any longer (see shared_from_this())
    * @note do not call this method unless you know what you are doing, otherwise it may lead to
    * memory leaks and connections lingering
    *
@@ -563,8 +578,18 @@ public:
   RequestedConnectionType requestedConnType() const {
     return _reqconntype;
   }
-  bool isExpectedRequestedConnType(RequestedConnectionType erct1, RequestedConnectionType erct2 = RCT_NOT_USED, RequestedConnectionType erct3 = RCT_NOT_USED)
-    const;
+  [[deprecated("Use isExpectedRequestedConnType(RequestedConnectionType) instead")]]
+  bool isExpectedRequestedConnType(RequestedConnectionType erct1, RequestedConnectionType erct2, RequestedConnectionType erct3) const {
+    return isExpectedRequestedConnType(erct1) || isExpectedRequestedConnType(erct2) || isExpectedRequestedConnType(erct3);
+  }
+  [[deprecated("Use isExpectedRequestedConnType(RequestedConnectionType) instead")]]
+  bool isExpectedRequestedConnType(RequestedConnectionType erct1, RequestedConnectionType erct2) const {
+    return isExpectedRequestedConnType(erct1) || isExpectedRequestedConnType(erct2);
+  }
+  bool isExpectedRequestedConnType(RequestedConnectionType type) const {
+    return _reqconntype == type;
+  }
+
   bool isWebSocketUpgrade() const {
     return _method == AsyncWebRequestMethod::HTTP_GET && isExpectedRequestedConnType(RCT_WS);
   }
@@ -572,8 +597,9 @@ public:
     return _method == AsyncWebRequestMethod::HTTP_GET && isExpectedRequestedConnType(RCT_EVENT);
   }
   bool isHTTP() const {
-    return isExpectedRequestedConnType(RCT_DEFAULT, RCT_HTTP);
+    return isExpectedRequestedConnType(RCT_HTTP);
   }
+
   void onDisconnect(ArDisconnectHandler fn);
 
   // hash is the string representation of:
@@ -604,16 +630,10 @@ public:
     _handler = handler;
   }
 
-#ifndef ESP8266
   [[deprecated("All headers are now collected. Use removeHeader(name) or AsyncHeaderFreeMiddleware if you really need to free some headers.")]]
-#endif
-  void addInterestingHeader(__asyncws_unused const char *name) {
-  }
-#ifndef ESP8266
+  void addInterestingHeader(__asyncws_unused const char *name) {}
   [[deprecated("All headers are now collected. Use removeHeader(name) or AsyncHeaderFreeMiddleware if you really need to free some headers.")]]
-#endif
-  void addInterestingHeader(__asyncws_unused const String &name) {
-  }
+  void addInterestingHeader(__asyncws_unused const String &name) {}
 
   /**
      * @brief issue HTTP redirect response with Location header
@@ -685,9 +705,7 @@ public:
     send(beginChunkedResponse(contentType, callback, templateCallback));
   }
 
-#ifndef ESP8266
   [[deprecated("Replaced by send(int code, const String& contentType, const uint8_t* content, size_t len, AwsTemplateProcessor callback = nullptr)")]]
-#endif
   void send_P(int code, const String &contentType, const uint8_t *content, size_t len, AwsTemplateProcessor callback = nullptr) {
     send(code, contentType, content, len, callback);
   }
@@ -752,16 +770,12 @@ public:
     return beginResponseStream(contentType.c_str(), bufferSize);
   }
 
-#ifndef ESP8266
   [[deprecated("Replaced by beginResponse(int code, const String& contentType, const uint8_t* content, size_t len, AwsTemplateProcessor callback = nullptr)")]]
-#endif
   AsyncWebServerResponse *beginResponse_P(int code, const String &contentType, const uint8_t *content, size_t len, AwsTemplateProcessor callback = nullptr) {
     return beginResponse(code, contentType.c_str(), content, len, callback);
   }
-#ifndef ESP8266
   [[deprecated("Replaced by beginResponse(int code, const String& contentType, const char* content = asyncsrv::empty, AwsTemplateProcessor callback = nullptr)"
   )]]
-#endif
   AsyncWebServerResponse *beginResponse_P(int code, const String &contentType, PGM_P content, AwsTemplateProcessor callback = nullptr);
 
   /**
@@ -1421,9 +1435,7 @@ public:
     _maxAge = seconds;
   }
 
-#ifndef ESP8266
   [[deprecated("Use instead: addCORSHeaders(AsyncWebServerRequest *request, AsyncWebServerResponse *response)")]]
-#endif
   void addCORSHeaders(AsyncWebServerResponse *response) {
     addCORSHeaders(nullptr, response);
   }
@@ -1617,9 +1629,7 @@ public:
     return _headers;
   }
 
-#ifndef ESP8266
   [[deprecated("Use instead: _assembleHead(String& buffer, uint8_t version)")]]
-#endif
   String _assembleHead(uint8_t version) {
     String buffer;
     _assembleHead(buffer, version);
@@ -1663,9 +1673,7 @@ class AsyncCallbackJsonWebHandler;
 typedef std::function<void(AsyncWebServerRequest *request, JsonVariant &json)> ArJsonRequestHandlerFunction;
 
 #if ASYNC_MSG_PACK_SUPPORT == 1
-#ifndef ESP8266
 [[deprecated("Replaced by AsyncCallbackJsonWebHandler")]]
-#endif
 typedef AsyncCallbackJsonWebHandler AsyncCallbackMessagePackWebHandler;
 #endif  // ASYNC_MSG_PACK_SUPPORT
 
@@ -1765,7 +1773,6 @@ public:
 
   void reset();  // remove all writers and handlers, with onNotFound/onFileUpload/onRequestBody
 
-  void _handleDisconnect(AsyncWebServerRequest *request);
   void _attachHandler(AsyncWebServerRequest *request);
   void _rewriteRequest(AsyncWebServerRequest *request);
 };

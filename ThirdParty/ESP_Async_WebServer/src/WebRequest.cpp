@@ -17,8 +17,6 @@ static inline bool isParamChar(char c) {
   return ((c) && ((c) != '{') && ((c) != '[') && ((c) != '&') && ((c) != '='));
 }
 
-static void doNotDelete(AsyncWebServerRequest *) {}
-
 using namespace asyncsrv;
 
 enum {
@@ -108,8 +106,6 @@ AsyncWebServerRequest::~AsyncWebServerRequest() {
     _response = nullptr;
   }
 
-  _this.reset();
-
   if (_tempObject != NULL) {
     free(_tempObject);
   }
@@ -124,6 +120,8 @@ AsyncWebServerRequest::~AsyncWebServerRequest() {
 }
 
 void AsyncWebServerRequest::_onData(void *buf, size_t len) {
+  std::shared_ptr<AsyncWebServerRequest> self = _this;  // Ensure we stay in scope over the function
+
   // SSL/TLS handshake detection
 #ifndef ASYNC_TCP_SSL_ENABLED
   if (_parseState == PARSE_REQ_START && len && ((uint8_t *)buf)[0] == 0x16) {  // 0x16 indicates a Handshake message (SSL/TLS).
@@ -240,6 +238,7 @@ void AsyncWebServerRequest::_onData(void *buf, size_t len) {
 }
 
 void AsyncWebServerRequest::_onPoll() {
+  std::shared_ptr<AsyncWebServerRequest> self = _this;  // Ensure we stay in scope over the function
   // os_printf("p\n");
   if (_response && _client && _client->canSend()) {
     _response->_ack(this, 0, 0);
@@ -251,6 +250,8 @@ void AsyncWebServerRequest::_onAck(size_t len, uint32_t time) {
   if (!_response) {
     return;
   }
+
+  std::shared_ptr<AsyncWebServerRequest> self = _this;  // Ensure we stay in scope over the function
 
   if (!_response->_finished()) {
     _response->_ack(this, len, time);
@@ -271,6 +272,7 @@ void AsyncWebServerRequest::_onError(int8_t error) {
 void AsyncWebServerRequest::_onTimeout(uint32_t time) {
   (void)time;
   // os_printf("TIMEOUT: %u, state: %s\n", time, _client->stateToString());
+  // We do not need to lock the shared pointer here as we do no work after closing the client
   _client->close();
 }
 
@@ -279,11 +281,16 @@ void AsyncWebServerRequest::onDisconnect(ArDisconnectHandler fn) {
 }
 
 void AsyncWebServerRequest::_onDisconnect() {
-  // os_printf("d\n");
+  async_ws_log_v("onDisconnect() cb for request: %s", _url.c_str());
   if (_onDisconnectfn) {
     _onDisconnectfn();
   }
-  _server->_handleDisconnect(this);
+  // Pull shared pointer on to this context
+  // This will induce self-destruction if there are no other active handles
+  // This is safe to call here as it is the last operation in this callback
+  // We move to a stack local before destruction a simple reset would attempt to
+  // write through the now-destroyed object.
+  std::shared_ptr<AsyncWebServerRequest> self = std::move(_this);
 }
 
 void AsyncWebServerRequest::_addGetParams(const String &params) {
@@ -468,6 +475,20 @@ bool AsyncWebServerRequest::_parseChunkedBytes(uint8_t *buf, size_t len) {
   return false;
 }
 
+static inline const char *skip_ows(const char *p, const char *end) {
+  while (p < end && (*p == ' ' || *p == '\t')) {
+    p++;
+  }
+  return p;
+}
+
+static inline const char *rtrim_ows(const char *start, const char *end) {
+  while (end > start && (*(end - 1) == ' ' || *(end - 1) == '\t')) {
+    end--;
+  }
+  return end;
+}
+
 bool AsyncWebServerRequest::_parseReqHeader() {
   AsyncWebHeader header = AsyncWebHeader::parse(_temp);
   if (header) {
@@ -480,49 +501,45 @@ bool AsyncWebServerRequest::_parseReqHeader() {
       // Trim _contentType defensively; AsyncWebHeader::parse now strips all
       // leading OWS per RFC 7230, but trim() guards against any future change.
       _contentType.trim();
-      // Media types are case-insensitive (RFC 2045 §5.1), so lowercase the
-      // entire header value once and reuse it for all subsequent searches.
-      String lowcase(value);
-      lowcase.toLowerCase();
-      if (lowcase.startsWith(T_MULTIPART_)) {
-        // Case-insensitive, quote-aware search for the boundary parameter.
-        // We scan forward tracking quoted-string state so that a 'boundary='
-        // substring inside a quoted parameter value (e.g. foo="x; boundary=y")
-        // is never mistaken for the real parameter delimiter.  A ';' inside a
-        // quoted-string is not a parameter separator per RFC 2045 §5.1.
-        // We also require 'boundary=' to be immediately preceded by ';' (with
-        // optional OWS) so that e.g. 'x-boundary=' is not matched.
-        int bpos = -1;
-        bool inQuotes = false;
-        for (int i = 0; i < (int)lowcase.length(); i++) {
-          char c = lowcase.charAt(i);
-          if (inQuotes) {
-            if (c == '\\' && i + 1 < (int)lowcase.length()) {
-              i++;  // skip quoted-pair — the escaped character cannot terminate the quoted-string
-            } else if (c == '"') {
-              inQuotes = false;
-            }
-          } else {
-            if (c == '"') {
-              inQuotes = true;
-            } else if (c == ';') {
-              // Skip OWS after the ';' and check for 'boundary='
-              int j = i + 1;
-              while (j < (int)lowcase.length() && (lowcase.charAt(j) == ' ' || lowcase.charAt(j) == '\t')) {
-                j++;
+      if (strncasecmp(value.c_str(), T_MULTIPART_, sizeof(T_MULTIPART_) - 1) == 0) {
+        // Delimiter-structured, quote-aware search for the boundary parameter.
+        // We scan parameter by parameter (';'-delimited) so that 'boundary='
+        // inside a quoted value (e.g. foo="x; boundary=y") is never mistaken
+        // for the real parameter.  A ';' inside a quoted-string is not a
+        // parameter separator per RFC 2045 §5.1.
+        const char *p = value.c_str();
+        const char *end = p + value.length();
+
+        // Advance past the media-type to the first ';'
+        while (p < end && *p != ';') {
+          p++;
+        }
+
+        const char *bvdata = nullptr;
+        while (p < end) {
+          p++;  // consume ';'
+          p = skip_ows(p, end);
+          if ((size_t)(end - p) > T_BOUNDARY_LEN && strncasecmp(p, T_BOUNDARY, T_BOUNDARY_LEN) == 0) {
+            bvdata = p + T_BOUNDARY_LEN;
+            break;
+          }
+          // Advance to the next ';', skipping over any quoted-string value
+          while (p < end && *p != ';') {
+            if (*p++ == '"') {
+              while (p < end && *p != '"') {
+                if (*p == '\\' && p + 1 < end) {
+                  p++;  // skip quoted-pair
+                }
+                p++;
               }
-              // Use strncmp on the raw C string to avoid a heap allocation
-              // from String::substring() — this code runs on attacker-controlled
-              // input in a scan loop, so zero-allocation is preferred.
-              if ((size_t)j + T_BOUNDARY_LEN <= lowcase.length() && std::strncmp(lowcase.c_str() + j, T_BOUNDARY, T_BOUNDARY_LEN) == 0) {
-                bpos = j;
-                break;
+              if (p < end) {
+                p++;  // skip closing '"'
               }
             }
           }
         }
 
-        if (bpos < 0) {
+        if (bvdata == nullptr) {
           // No valid boundary parameter found — cannot parse multipart body.
           async_ws_log_d("Missing multipart boundary parameter, aborting");
           _parseState = PARSE_REQ_FAIL;
@@ -530,72 +547,86 @@ bool AsyncWebServerRequest::_parseReqHeader() {
           return true;
         }
 
-        // Extract the boundary value that follows "boundary=" and strip leading/
-        // trailing whitespace.  The value may be either a token or a
-        // quoted-string (RFC 2045 §5.1 / RFC 2046 §5.1).
-        _boundary = value.substring(bpos + (int)T_BOUNDARY_LEN);
-        _boundary.trim();
+        // Strip leading OWS after 'boundary=' — non-RFC but seen in the wild.
+        bvdata = skip_ows(bvdata, end);
 
-        if (_boundary.startsWith("\"")) {
-          // Quoted-string form: scan forward from position 1 for the closing
-          // double-quote.  A quote is escaped only when preceded by an ODD
-          // number of consecutive backslashes (e.g. \" is escaped, \\" is not
-          // because the two backslashes escape each other, leaving the quote
-          // unescaped).  Checking only the immediately preceding character
-          // would mishandle the \\" case.
-          int endQuote = 1;
-          while (true) {
-            endQuote = _boundary.indexOf('"', endQuote);
-            if (endQuote < 0) {
-              break;  // string ran out — unterminated quote
-            }
-            // Count consecutive backslashes immediately before this quote.
-            int backslashes = 0;
-            while (endQuote - 1 - backslashes >= 0 && _boundary.charAt(endQuote - 1 - backslashes) == '\\') {
-              backslashes++;
-            }
-            if (backslashes % 2 == 0) {
-              break;  // even number of backslashes → quote is real closing quote
-            }
-            endQuote++;  // odd number → quote is escaped, keep scanning
+        // Clear any previous value — duplicate Content-Type headers must not
+        // concatenate into the boundary string.
+        _boundary = String();
+
+        if (bvdata < end && *bvdata == '"') {
+          // Quoted-string: unescape quoted-pairs into _boundary directly.
+          bvdata++;  // skip opening '"'
+          // Reserve at most 70 chars — the RFC 2046 §5.1 maximum — rather than
+          // the full (attacker-controlled) remaining suffix length.
+          if (!_boundary.reserve(70)) {
+            async_ws_log_e("Failed to allocate");
+            _parseState = PARSE_REQ_FAIL;
+            abort();
+            return true;
           }
-          if (endQuote < 0) {
+          bool closed = false;
+          while (bvdata < end) {
+            char c = *bvdata++;
+            if (c == '\\' && bvdata < end) {
+              _boundary += *bvdata++;  // quoted-pair: keep only the escaped char
+            } else if (c == '"') {
+              closed = true;
+              break;
+            } else {
+              _boundary += c;
+            }
+            // CWE-190 / DoS fix: RFC 2046 §5.1 limits boundary strings to 70 characters.
+            if (_boundary.length() > 70) {
+              async_ws_log_d("Invalid multipart boundary length (%u), aborting", _boundary.length());
+              _parseState = PARSE_REQ_FAIL;
+              abort();
+              return true;
+            }
+          }
+          if (!closed) {
             // Opening quote was never closed — malformed header.
             async_ws_log_d("Invalid multipart boundary (unterminated quote), aborting");
             _parseState = PARSE_REQ_FAIL;
             abort();
             return true;
           }
-          // Strip the surrounding quotes; content between them is the boundary.
-          _boundary = _boundary.substring(1, endQuote);
-
-          // Unescape quoted-pair sequences so the boundary matches the actual bytes on the wire.
-          String unescaped;
-          unescaped.reserve(_boundary.length());
-          for (size_t i = 0; i < _boundary.length(); ++i) {
-            char c = _boundary.charAt(i);
-            if (c == '\\' && (i + 1) < _boundary.length()) {
-              c = _boundary.charAt(++i);
-            }
-            unescaped += c;
-          }
-          _boundary = unescaped;
         } else {
-          // Token form: the value ends at the next ';' (start of the next
-          // parameter) or at the end of the header field.
-          int semi = _boundary.indexOf(';');
-          if (semi >= 0) {
-            _boundary = _boundary.substring(0, semi);
+          // Token form: value ends at the next ';' or end of string.
+          const char *tok_end = bvdata;
+          while (tok_end < end && *tok_end != ';') {
+            tok_end++;
           }
-          _boundary.trim();
+          tok_end = rtrim_ows(bvdata, tok_end);
+          size_t bvlen = (size_t)(tok_end - bvdata);
+          // CWE-190 / DoS fix: RFC 2046 §5.1 limits boundary strings to 70 characters.
+          if (bvlen == 0 || bvlen > 70) {
+            async_ws_log_d("Invalid multipart boundary length (%u), aborting", (unsigned)bvlen);
+            _parseState = PARSE_REQ_FAIL;
+            abort();
+            return true;
+          }
+#ifdef ESP8266
+          {
+            // ESP8266 Arduino String lacks String(const char*, size_t).
+            // bvlen <= 70 is guaranteed above, so a stack buffer is safe.
+            char buf[71];
+            memcpy(buf, bvdata, bvlen);
+            buf[bvlen] = '\0';
+            _boundary = String(buf);
+          }
+#else
+          _boundary = String(bvdata, (unsigned int)bvlen);
+#endif
         }
 
-        // CWE-190 / DoS fix: RFC 2046 §5.1 limits boundary strings to 70
-        // characters.  _boundaryPosition was formerly uint8_t, so a boundary
-        // of exactly 256 bytes would overflow the counter to 0, preventing the
-        // BOUNDARY_OR_DATA loop from ever reaching the end of the boundary and
-        // causing unbounded CPU consumption (watchdog reset on ESP32/ESP8266).
-        // Reject boundaries outside the valid range before any parsing begins.
+        // CWE-190 / DoS fix: final safety net.  The per-branch checks above
+        // cover the token path (bvlen == 0 || bvlen > 70) and the quoted-string
+        // path (> 70 inside the loop), but an empty quoted-string (boundary="")
+        // closes immediately with _boundary still empty and is not rejected
+        // by either branch.  Reject it here before _isMultipart is set, so an
+        // empty boundary never reaches the multipart body parser (where it
+        // would cause --\r\n to be accepted as a delimiter).
         if (_boundary.length() == 0 || _boundary.length() > 70) {
           async_ws_log_d("Invalid multipart boundary length (%u), aborting", _boundary.length());
           _parseState = PARSE_REQ_FAIL;
@@ -632,7 +663,13 @@ bool AsyncWebServerRequest::_parseReqHeader() {
       }
     } else if (name.equalsIgnoreCase(T_UPGRADE) && value.equalsIgnoreCase(T_WS)) {
       // WebSocket request can be uniquely identified by header: [Upgrade: websocket]
-      _reqconntype = RCT_WS;
+      // Per RFC 6455 §4.1 the handshake is a GET.  Only classify when the
+      // connection is still a plain HTTP connection so a previously detected
+      // SSE request (or any other classified type) cannot be clobbered by
+      // header ordering.
+      if (_method == AsyncWebRequestMethod::HTTP_GET && _reqconntype == RCT_HTTP) {
+        _reqconntype = RCT_WS;
+      }
     } else if (name.equalsIgnoreCase(T_ACCEPT)) {
       String lowcase(value);
       lowcase.toLowerCase();
@@ -641,7 +678,11 @@ bool AsyncWebServerRequest::_parseReqHeader() {
 #else
       const char *substr = std::strstr(lowcase.c_str(), String(T_text_event_stream).c_str());
 #endif
-      if (substr != NULL) {
+      // Server-Sent Events (HTML §9.2) are GET-only connections negotiated via
+      // Accept: text/event-stream.  Only classify when the connection is still
+      // a plain HTTP connection so a previously detected WebSocket upgrade
+      // cannot be clobbered by header ordering.
+      if (substr != NULL && _method == AsyncWebRequestMethod::HTTP_GET && _reqconntype == RCT_HTTP) {
         // WebEvent request can be uniquely identified by header:  [Accept: text/event-stream]
         _reqconntype = RCT_EVENT;
       }
@@ -705,6 +746,13 @@ void AsyncWebServerRequest::_parsePlainPostChar(uint8_t data) {
 }
 
 void AsyncWebServerRequest::_handleUploadByte(uint8_t data, bool last) {
+  // CWE-476 defense-in-depth: never write through a NULL buffer pointer.
+  // The primary fix resets _itemIsFile when the buffer is freed, but this guard
+  // protects against any future code path that might reach here without one.
+  if (_itemBuffer == NULL) {
+    return;
+  }
+
   _itemBuffer[_itemBufferIndex++] = data;
 
   if (last || _itemBufferIndex == RESPONSE_STREAM_BUFFER_SIZE) {
@@ -897,6 +945,12 @@ void AsyncWebServerRequest::_parseMultipartPostByte(uint8_t data, bool last) {
         });
         free(_itemBuffer);
         _itemBuffer = NULL;
+        // CWE-476 fix: _itemIsFile must be cleared when the buffer is freed.
+        // Otherwise, if the next byte does not confirm a clean boundary close
+        // (e.g. '--<boundary>' appeared in the file data by coincidence), the
+        // rewind logic in DASH3_OR_RETURN2 / EXPECT_FEED2 calls itemWriteByte()
+        // which dereferences the now-NULL _itemBuffer and crashes (DoS).
+        _itemIsFile = false;
       }
 
     } else {
@@ -1021,9 +1075,6 @@ AsyncWebServerRequestPtr AsyncWebServerRequest::pause() {
     return _this;
   }
   client()->setRxTimeout(0);
-  // this shared ptr will hold the request pointer until it gets destroyed following a disconnect.
-  // this is just used as a holder providing weak observers, so the deleter is a no-op.
-  _this = std::shared_ptr<AsyncWebServerRequest>(this, doNotDelete);
   _paused = true;
   return _this;
 }
@@ -1032,8 +1083,7 @@ void AsyncWebServerRequest::abort() {
   if (!_sent) {
     _sent = true;
     _paused = false;
-    _this.reset();
-    // async_ws_log_e("AsyncWebServerRequest::abort");
+    async_ws_log_v("Abort request: %s", _url.c_str());
     _client->abort();
   }
 }
@@ -1294,7 +1344,9 @@ void AsyncWebServerRequest::requestAuthentication(AsyncAuthType method, const ch
         r->addHeader(T_WWW_AUTH, header.c_str());
       } else {
         async_ws_log_e("Failed to allocate");
+        delete r;
         abort();
+        return;
       }
 
       break;
@@ -1318,7 +1370,9 @@ void AsyncWebServerRequest::requestAuthentication(AsyncAuthType method, const ch
           r->addHeader(T_WWW_AUTH, header.c_str());
         } else {
           async_ws_log_e("Failed to allocate");
+          delete r;
           abort();
+          return;
         }
       }
       break;
@@ -1360,11 +1414,13 @@ const String &AsyncWebServerRequest::arg(const __FlashStringHelper *data) const 
 #endif
 
 const String &AsyncWebServerRequest::arg(size_t i) const {
-  return getParam(i)->value();
+  const AsyncWebParameter *p = getParam(i);
+  return p ? p->value() : asyncsrv::emptyString;
 }
 
 const String &AsyncWebServerRequest::argName(size_t i) const {
-  return getParam(i)->name();
+  const AsyncWebParameter *p = getParam(i);
+  return p ? p->name() : asyncsrv::emptyString;
 }
 
 const String &AsyncWebServerRequest::header(const char *name) const {
@@ -1417,23 +1473,27 @@ String AsyncWebServerRequest::urlDecode(const String &text) const {
 
 const char *AsyncWebServerRequest::requestedConnTypeToString() const {
   switch (_reqconntype) {
-    case RCT_NOT_USED: return T_RCT_NOT_USED;
-    case RCT_DEFAULT:  return T_RCT_DEFAULT;
-    case RCT_HTTP:     return T_RCT_HTTP;
-    case RCT_WS:       return T_RCT_WS;
-    case RCT_EVENT:    return T_RCT_EVENT;
-    default:           return T_ERROR;
+    case RCT_HTTP:  return T_RCT_HTTP;
+    case RCT_WS:    return T_RCT_WS;
+    case RCT_EVENT: return T_RCT_EVENT;
+    default:        return T_ERROR;
   }
-}
-
-bool AsyncWebServerRequest::isExpectedRequestedConnType(RequestedConnectionType erct1, RequestedConnectionType erct2, RequestedConnectionType erct3) const {
-  return ((erct1 != RCT_NOT_USED) && (erct1 == _reqconntype)) || ((erct2 != RCT_NOT_USED) && (erct2 == _reqconntype))
-         || ((erct3 != RCT_NOT_USED) && (erct3 == _reqconntype));
 }
 
 AsyncClient *AsyncWebServerRequest::clientRelease() {
   AsyncClient *c = _client;
   _client = nullptr;
+  // Ensure the client object no longer refers to us
+  c->onError({}, nullptr);
+  c->onAck({}, nullptr);
+  c->onDisconnect({}, nullptr);
+  c->onTimeout({}, nullptr);
+  c->onData({}, nullptr);
+  c->onPoll({}, nullptr);
+  // Now that we are no longer bound to the client, self-destruct at the earliest opportunity by moving the shared pointer to a local.
+  // This will decrement the reference count and delete the object when this function ends if there are no other references.
+  // If this function is called by an _onAck handler or the like, the local lock will keep the request object in scope until the handler returns, preventing a use-after-free.
+  std::shared_ptr<AsyncWebServerRequest> destroy_self = std::move(_this);
   return c;
 }
 
@@ -1486,12 +1546,14 @@ WebRequestMethod stringToMethod(const String &m) {
     return AsyncWebRequestMethod::HTTP_REBIND;
   } else if (m == T_UNBIND) {
     return AsyncWebRequestMethod::HTTP_UNBIND;
-  } else if (m == T_ACL) {
-    return AsyncWebRequestMethod::HTTP_ACL;
   } else if (m == T_SUBSCRIBE) {
     return AsyncWebRequestMethod::HTTP_SUBSCRIBE;
   } else if (m == T_UNSUBSCRIBE) {
     return AsyncWebRequestMethod::HTTP_UNSUBSCRIBE;
+  } else if (m == T_ACL) {
+    return AsyncWebRequestMethod::HTTP_ACL;
+  } else if (m == T_QUERY) {
+    return AsyncWebRequestMethod::HTTP_QUERY;
   } else {
     return AsyncWebRequestMethod::HTTP_INVALID;
   }
@@ -1520,15 +1582,17 @@ const char *methodToString(WebRequestMethod method) {
     case AsyncWebRequestMethod::HTTP_BIND:      return T_BIND;
     case AsyncWebRequestMethod::HTTP_REBIND:    return T_REBIND;
     case AsyncWebRequestMethod::HTTP_UNBIND:    return T_UNBIND;
-    case AsyncWebRequestMethod::HTTP_ACL:       return T_ACL;
     case AsyncWebRequestMethod::HTTP_SUBSCRIBE: return T_SUBSCRIBE;
     case AsyncWebRequestMethod::HTTP_UNSUBSCRIBE: return T_UNSUBSCRIBE;
+    case AsyncWebRequestMethod::HTTP_ACL:       return T_ACL;
     /* RFC-5789 */
     case AsyncWebRequestMethod::HTTP_PATCH: return T_PATCH;
     case AsyncWebRequestMethod::HTTP_PURGE: return T_PURGE;
     /* RFC-2068, section 19.6.1.2 */
     case AsyncWebRequestMethod::HTTP_LINK:   return T_LINK;
     case AsyncWebRequestMethod::HTTP_UNLINK: return T_UNLINK;
+    /* RFC 10008 */
+    case AsyncWebRequestMethod::HTTP_QUERY: return T_QUERY;
     // Unsupported
     default: return T_UNKNOWN;
   }
