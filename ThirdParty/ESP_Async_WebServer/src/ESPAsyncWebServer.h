@@ -99,6 +99,8 @@ class AsyncCallbackWebHandler;
 class AsyncResponseStream;
 class AsyncMiddlewareChain;
 
+#include "AsyncUpnpMethods.h"
+
 // Namespace for web request method defines
 namespace AsyncWebRequestMethod {
 // The long name here is because we sometimes include this in the global namespace
@@ -136,12 +138,6 @@ enum AsyncWebRequestMethodType : uint32_t {
   // HTTP_CHECKOUT
   // HTTP_MERGE
 
-  /* upnp */
-  // HTTP_MSEARCH
-  // HTTP_NOTIFY
-  HTTP_SUBSCRIBE = 1u << 25,
-  HTTP_UNSUBSCRIBE = 1u << 26,
-
   /* RFC-5789 */
   HTTP_PATCH = 1u << 20,
   HTTP_PURGE = 1u << 21,
@@ -153,8 +149,9 @@ enum AsyncWebRequestMethodType : uint32_t {
   HTTP_LINK = 1u << 22,
   HTTP_UNLINK = 1u << 23,
 
-  /* RFC 10008 */
-  HTTP_QUERY = 1u << 24,
+#define ESPASYNC_METHOD_BIT(name, bit, text) HTTP_##name = 1u << bit,
+  ESPASYNC_QUERY_AND_UPNP(ESPASYNC_METHOD_BIT)
+#undef ESPASYNC_METHOD_BIT
 
   /* icecast */
   // HTTP_SOURCE
@@ -204,6 +201,15 @@ public:
   // Super cool feature: integration with platform `http_method` enum
 #ifdef ASYNCWEBSERVER_HTTP_METHOD_INTEGRATION
 
+// Older http_parser headers omit QUERY or some UPnP verbs. A missing
+// external enumerator must never map to another method by ordinal.
+#define ESPASYNC_EXTERNAL_CHECK(name, bit, text)                                         \
+  template <typename T> static constexpr auto is_##name(T value, int)                   \
+    -> decltype(value == T::HTTP_##name) { return value == T::HTTP_##name; }             \
+  template <typename T> static constexpr bool is_##name(T, ...) { return false; }
+  ESPASYNC_QUERY_AND_UPNP(ESPASYNC_EXTERNAL_CHECK)
+#undef ESPASYNC_EXTERNAL_CHECK
+
 // Conversion function for integration with external libraries.
 // Horrible ternary implementation for C++11 compatibility.
 #define MAP_EXTERNAL_TERNARY(x) (t == http_method::x) ? static_cast<uint32_t>(WebRequestMethod::x)
@@ -232,6 +238,9 @@ public:
       : MAP_EXTERNAL_TERNARY(HTTP_PURGE)
       : MAP_EXTERNAL_TERNARY(HTTP_LINK)
       : MAP_EXTERNAL_TERNARY(HTTP_UNLINK)
+#define ESPASYNC_EXTERNAL_MAP(name, bit, text) : is_##name(t, 0) ? static_cast<uint32_t>(WebRequestMethod::HTTP_##name)
+      ESPASYNC_QUERY_AND_UPNP(ESPASYNC_EXTERNAL_MAP)
+#undef ESPASYNC_EXTERNAL_MAP
 #if defined(HTTP_ANY)
       : (t == HTTP_ANY) ? static_cast<uint32_t>(WebRequestMethod::HTTP_INVALID) - 1
 #endif

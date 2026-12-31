@@ -1,22 +1,17 @@
 # Rayan Lamp GENA extension
 
 This directory vendors ESP Async WebServer 3.12.1 under its original
-LGPL-3.0 license. `build.cmd` selects this copy explicitly.
+LGPL-3.0 license. The lamp build selects this copy explicitly.
 
-The Rayan Lamp patch is intentionally small:
+The request parser, log formatter, method masks and optional platform HTTP
+adapter all use the table in src/AsyncUpnpMethods.h. Preserve QUERY on bit 24
+and the invalid sentinel on 31. SUBSCRIBE, UNSUBSCRIBE, NOTIFY and M-SEARCH
+occupy 25 through 28 respectively. Missing platform enumerators fail closed.
+Recognizing a verb does not authorize it. Only SUBSCRIBE and UNSUBSCRIBE may
+enter the event handler. Discovery still uses UDP and events use outbound NOTIFY.
 
-- add `HTTP_SUBSCRIBE` and `HTTP_UNSUBSCRIBE` on unused method bits 25 and 26 (24 is HTTP_QUERY);
-- add their string literals and request-parser/stringifier mappings;
-- reject request-line versions other than exact HTTP/1.0 or HTTP/1.1; and
-- expose `ESPASYNCWEBSERVER_HAS_GENA_METHODS` so firmware builds fail early
-  if Arduino accidentally selects an unpatched library.
-
-This lets UPnP GENA eventing share the configured HTTP listener. The ESP8266
-lwIP profile has only two listening TCP PCBs, so a separate event listener
-would prevent the existing Telnet service from listening.
-
-When updating upstream, reapply and review the changes in:
-
-- `src/ESPAsyncWebServer.h`
-- `src/literals.h`
-- `src/WebRequest.cpp`
+The patch also validates exact HTTP/1.0 or HTTP/1.1 request lines and exposes
+ESPASYNCWEBSERVER_HAS_GENA_METHODS. The same HTTP listener serves control and
+eventing, leaving the other ESP8266 listening slot available to Telnet.
+After updating upstream run tests/test_upnp_methods.py and the on-device
+subscription, renewal, notification and cancellation checks.

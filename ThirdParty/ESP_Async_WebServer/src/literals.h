@@ -2,6 +2,7 @@
 // Copyright 2016-2026 Hristo Gochkov, Mathieu Carbou, Emil Muratov, Will Miles
 
 #pragma once
+#include "AsyncUpnpMethods.h"
 
 // Include WString.h for F() macro support on Arduino platforms
 #ifdef ARDUINO
@@ -134,14 +135,14 @@ static constexpr const char T_SEARCH[] = "SEARCH";
 static constexpr const char T_BIND[] = "BIND";
 static constexpr const char T_REBIND[] = "REBIND";
 static constexpr const char T_UNBIND[] = "UNBIND";
-static constexpr const char T_SUBSCRIBE[] = "SUBSCRIBE";
-static constexpr const char T_UNSUBSCRIBE[] = "UNSUBSCRIBE";
 static constexpr const char T_HTTP_1_1[] = "HTTP/1.1";
 static constexpr const char T_ACL[] = "ACL";
 static constexpr const char T_PURGE[] = "PURGE";
 static constexpr const char T_LINK[] = "LINK";
 static constexpr const char T_UNLINK[] = "UNLINK";
-static constexpr const char T_QUERY[] = "QUERY";
+#define ESPASYNC_METHOD_LITERAL(name, bit, text) static constexpr const char T_##name[] = text;
+ESPASYNC_QUERY_AND_UPNP(ESPASYNC_METHOD_LITERAL)
+#undef ESPASYNC_METHOD_LITERAL
 
 // Req content types
 static constexpr const char T_RCT_HTTP[] = "RCT_HTTP";

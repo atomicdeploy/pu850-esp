@@ -506,7 +506,7 @@ bool AsyncWebServerRequest::_parseReqHeader() {
         // We scan parameter by parameter (';'-delimited) so that 'boundary='
         // inside a quoted value (e.g. foo="x; boundary=y") is never mistaken
         // for the real parameter.  A ';' inside a quoted-string is not a
-        // parameter separator per RFC 2045 §5.1.
+        // parameter separator per RFC 2045 Â§5.1.
         const char *p = value.c_str();
         const char *end = p + value.length();
 
@@ -540,24 +540,24 @@ bool AsyncWebServerRequest::_parseReqHeader() {
         }
 
         if (bvdata == nullptr) {
-          // No valid boundary parameter found — cannot parse multipart body.
+          // No valid boundary parameter found â€” cannot parse multipart body.
           async_ws_log_d("Missing multipart boundary parameter, aborting");
           _parseState = PARSE_REQ_FAIL;
           abort();
           return true;
         }
 
-        // Strip leading OWS after 'boundary=' — non-RFC but seen in the wild.
+        // Strip leading OWS after 'boundary=' â€” non-RFC but seen in the wild.
         bvdata = skip_ows(bvdata, end);
 
-        // Clear any previous value — duplicate Content-Type headers must not
+        // Clear any previous value â€” duplicate Content-Type headers must not
         // concatenate into the boundary string.
         _boundary = String();
 
         if (bvdata < end && *bvdata == '"') {
           // Quoted-string: unescape quoted-pairs into _boundary directly.
           bvdata++;  // skip opening '"'
-          // Reserve at most 70 chars — the RFC 2046 §5.1 maximum — rather than
+          // Reserve at most 70 chars â€” the RFC 2046 Â§5.1 maximum â€” rather than
           // the full (attacker-controlled) remaining suffix length.
           if (!_boundary.reserve(70)) {
             async_ws_log_e("Failed to allocate");
@@ -576,7 +576,7 @@ bool AsyncWebServerRequest::_parseReqHeader() {
             } else {
               _boundary += c;
             }
-            // CWE-190 / DoS fix: RFC 2046 §5.1 limits boundary strings to 70 characters.
+            // CWE-190 / DoS fix: RFC 2046 Â§5.1 limits boundary strings to 70 characters.
             if (_boundary.length() > 70) {
               async_ws_log_d("Invalid multipart boundary length (%u), aborting", _boundary.length());
               _parseState = PARSE_REQ_FAIL;
@@ -585,7 +585,7 @@ bool AsyncWebServerRequest::_parseReqHeader() {
             }
           }
           if (!closed) {
-            // Opening quote was never closed — malformed header.
+            // Opening quote was never closed â€” malformed header.
             async_ws_log_d("Invalid multipart boundary (unterminated quote), aborting");
             _parseState = PARSE_REQ_FAIL;
             abort();
@@ -599,7 +599,7 @@ bool AsyncWebServerRequest::_parseReqHeader() {
           }
           tok_end = rtrim_ows(bvdata, tok_end);
           size_t bvlen = (size_t)(tok_end - bvdata);
-          // CWE-190 / DoS fix: RFC 2046 §5.1 limits boundary strings to 70 characters.
+          // CWE-190 / DoS fix: RFC 2046 Â§5.1 limits boundary strings to 70 characters.
           if (bvlen == 0 || bvlen > 70) {
             async_ws_log_d("Invalid multipart boundary length (%u), aborting", (unsigned)bvlen);
             _parseState = PARSE_REQ_FAIL;
@@ -663,7 +663,7 @@ bool AsyncWebServerRequest::_parseReqHeader() {
       }
     } else if (name.equalsIgnoreCase(T_UPGRADE) && value.equalsIgnoreCase(T_WS)) {
       // WebSocket request can be uniquely identified by header: [Upgrade: websocket]
-      // Per RFC 6455 §4.1 the handshake is a GET.  Only classify when the
+      // Per RFC 6455 Â§4.1 the handshake is a GET.  Only classify when the
       // connection is still a plain HTTP connection so a previously detected
       // SSE request (or any other classified type) cannot be clobbered by
       // header ordering.
@@ -678,7 +678,7 @@ bool AsyncWebServerRequest::_parseReqHeader() {
 #else
       const char *substr = std::strstr(lowcase.c_str(), String(T_text_event_stream).c_str());
 #endif
-      // Server-Sent Events (HTML §9.2) are GET-only connections negotiated via
+      // Server-Sent Events (HTML Â§9.2) are GET-only connections negotiated via
       // Accept: text/event-stream.  Only classify when the connection is still
       // a plain HTTP connection so a previously detected WebSocket upgrade
       // cannot be clobbered by header ordering.
@@ -1546,17 +1546,13 @@ WebRequestMethod stringToMethod(const String &m) {
     return AsyncWebRequestMethod::HTTP_REBIND;
   } else if (m == T_UNBIND) {
     return AsyncWebRequestMethod::HTTP_UNBIND;
-  } else if (m == T_SUBSCRIBE) {
-    return AsyncWebRequestMethod::HTTP_SUBSCRIBE;
-  } else if (m == T_UNSUBSCRIBE) {
-    return AsyncWebRequestMethod::HTTP_UNSUBSCRIBE;
   } else if (m == T_ACL) {
     return AsyncWebRequestMethod::HTTP_ACL;
-  } else if (m == T_QUERY) {
-    return AsyncWebRequestMethod::HTTP_QUERY;
-  } else {
-    return AsyncWebRequestMethod::HTTP_INVALID;
   }
+#define ESPASYNC_METHOD_PARSE(name, bit, text) if (m == T_##name) return AsyncWebRequestMethod::HTTP_##name;
+  ESPASYNC_QUERY_AND_UPNP(ESPASYNC_METHOD_PARSE)
+#undef ESPASYNC_METHOD_PARSE
+  return AsyncWebRequestMethod::HTTP_INVALID;
 }
 
 const char *methodToString(WebRequestMethod method) {
@@ -1582,8 +1578,6 @@ const char *methodToString(WebRequestMethod method) {
     case AsyncWebRequestMethod::HTTP_BIND:      return T_BIND;
     case AsyncWebRequestMethod::HTTP_REBIND:    return T_REBIND;
     case AsyncWebRequestMethod::HTTP_UNBIND:    return T_UNBIND;
-    case AsyncWebRequestMethod::HTTP_SUBSCRIBE: return T_SUBSCRIBE;
-    case AsyncWebRequestMethod::HTTP_UNSUBSCRIBE: return T_UNSUBSCRIBE;
     case AsyncWebRequestMethod::HTTP_ACL:       return T_ACL;
     /* RFC-5789 */
     case AsyncWebRequestMethod::HTTP_PATCH: return T_PATCH;
@@ -1591,8 +1585,9 @@ const char *methodToString(WebRequestMethod method) {
     /* RFC-2068, section 19.6.1.2 */
     case AsyncWebRequestMethod::HTTP_LINK:   return T_LINK;
     case AsyncWebRequestMethod::HTTP_UNLINK: return T_UNLINK;
-    /* RFC 10008 */
-    case AsyncWebRequestMethod::HTTP_QUERY: return T_QUERY;
+#define ESPASYNC_METHOD_STRING(name, bit, text) case AsyncWebRequestMethod::HTTP_##name: return T_##name;
+    ESPASYNC_QUERY_AND_UPNP(ESPASYNC_METHOD_STRING)
+#undef ESPASYNC_METHOD_STRING
     // Unsupported
     default: return T_UNKNOWN;
   }
