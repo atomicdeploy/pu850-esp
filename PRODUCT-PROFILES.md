@@ -1,5 +1,8 @@
 # Product profiles and firmware transfer contract
 
+See [PU850 sign-in and permissions](AUTHENTICATION.md) for the operator session,
+browser console, Telnet and deployment migration.
+
 This repository is the shared upstream for ASA-derived ESP8266 firmware. PU850
 is the default product. Product forks should keep reusable networking, shell,
 build, and transfer code aligned with this repository and carry only their
@@ -35,14 +38,16 @@ build.cmd
 ```
 
 Do not commit credentials in a profile or pass them through compiler flags,
-which can appear in process listings and build logs. If OTA authentication is
-required, copy `~secrets.h.example` to the ignored `~secrets.h` and define
+which can appear in process listings and build logs. To enable upload and
+download, copy `~secrets.h.example` to the ignored `~secrets.h` and define
 `FW_OTA_BEARER_TOKEN` there. Build summaries and metadata deliberately omit
 compiler flags, and the build scripts reject this token in `EXTRA_BUILD_FLAGS`.
 
 ## Transfer endpoints
 
-The shared transfer protocol is deliberately versionless:
+An empty bearer setting disables upload and download. Metadata remains available
+for local diagnostics. A configured token is required for all three operations.
+The shared transfer protocol is versionless.
 
 | Endpoint | Purpose |
 | --- | --- |
