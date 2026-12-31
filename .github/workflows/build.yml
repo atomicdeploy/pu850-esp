@@ -30,11 +30,11 @@ jobs:
         working-directory: pu850-esp
         run: |
           mkdir -p .vscode
-          cat > .vscode/arduino-cli.yaml << 'EOF'
+          cat > .vscode/arduino-cli.yaml << EOF
           directories:
-            data: ~/.arduino15
-            downloads: ~/.arduino15/staging
-            user: ~/Arduino
+            data: $HOME/.arduino15
+            downloads: $HOME/.arduino15/staging
+            user: $HOME/Arduino
           board_manager:
             additional_urls:
               - https://arduino.esp8266.com/stable/package_esp8266com_index.json
