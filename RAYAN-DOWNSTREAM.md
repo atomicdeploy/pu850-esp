@@ -29,8 +29,8 @@ and USART protocol routes are intentionally absent.
 
 - `/config/ap`, `/config/st`, and shell password reads are redacted unless
   `FW_EXPOSE_WIFI_CREDENTIALS=1` is explicitly selected.
-- OTA upload, update metadata, and firmware download share
-  `FW_OTA_BEARER_TOKEN`. The empty default preserves LAN compatibility. Copy
+- The update metadata is public. Uploads, sketch downloads and changes to
+  /api/buzzer require FW_OTA_BEARER_TOKEN (32+ characters). An empty token disables them. Copy
   `~secrets.h.example` to ignored `~secrets.h` for authenticated deployments;
   never pass a token through compiler flags, process listings, or build logs.
 - Full-flash download is disabled. Only the running sketch can be downloaded

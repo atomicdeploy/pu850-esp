@@ -428,15 +428,12 @@ void WiFi_Setup() {
 	WiFi.setAutoConnect(stationEnabled);
 }
 
-#ifdef BOARD_LAMPCONTROLLER
-#include "LampController.h"
-#else
 #define LAMP_MODE "rayanlamp"
 String lampList() {
     return String(F("{\"mode\":\"rayanlamp\",\"lamps\":[{\"id\":1,\"name\":\"Main\",\"pin\":5,\"enabled\":true,\"state\":\"")) +
         (relayState == HIGH ? "ON" : "OFF") + "\"}],\"buzzer\":" + (buzzerEnabled() ? "true}" : "false}");
 }
-#endif
+
 
 void registerLampRoutes() {
     server->on("/api/lamps", HTTP_GET, [](AsyncWebServerRequest *request) {

@@ -190,7 +190,8 @@ bool FirmwareTransferHasAuthorization(AsyncWebServerRequest* request) {
 
 	const AsyncWebHeader* header = request->getHeader("Authorization");
 	const String expected = String("Bearer ") + configuredToken;
-	return header != nullptr && secureEquals(header->value(), expected);
+	return header != nullptr && expected.length() == 7 + strlen(configuredToken) &&
+		secureEquals(header->value(), expected);
 }
 
 bool FirmwareTransferAuthorize(AsyncWebServerRequest* request) {
@@ -224,6 +225,12 @@ void RegisterFirmwareTransferRoutes(AsyncWebServer* server) {
 			}
 #endif
 
+#if FW_ENABLE_FULL_FLASH_DOWNLOAD
+			if (fullFlash && ESP.getFlashChipSize() != ESP.getFlashChipRealSize()) {
+				sendTransferError(request, 409, "Physical flash differs from the configured range");
+				return;
+			}
+#endif
 			const uint32_t totalSize =
 				fullFlash ? ESP.getFlashChipSize() : ESP.getSketchSize();
 			if (totalSize == 0) {

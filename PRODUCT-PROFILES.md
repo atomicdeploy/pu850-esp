@@ -16,19 +16,8 @@ The Rayan profile deliberately advertises `http://rayanlamp.local/` for its
 UPnP manufacturer, model, and presentation URLs. It must not inherit PU850 or
 Pand Caspian URLs.
 
-The built-in profiles are:
-
-| Profile | Numeric value | Intended use |
-| --- | ---: | --- |
-| `pu850` | `1` | Shared PU850 upstream identity (testing only here) |
-| `rayanlamp` | `2` | Rayan Lamp identity (default in this downstream) |
-
-Examples:
-
-```console
-build.cmd --product-profile rayanlamp
-PRODUCT_PROFILE=rayanlamp ./build.sh
-```
+This branch builds only the Rayan Lamp profile. Run build.cmd on Windows
+or ./build.sh on Linux. Other product profiles are rejected.
 
 Individual values can be overridden without adding another profile:
 
@@ -38,8 +27,7 @@ build.cmd
 ```
 
 Do not commit credentials in a profile or pass them through compiler flags,
-which can appear in process listings and build logs. If OTA authentication is
-required, copy `~secrets.h.example` to the ignored `~secrets.h` and define
+which can appear in process listings and build logs. For maintenance access, copy `~secrets.h.example` to the ignored `~secrets.h` and define
 `FW_OTA_BEARER_TOKEN` there.
 
 ## Transfer endpoints
@@ -64,6 +52,10 @@ contains exactly two `md5sum` records: first the raw/gunzipped sketch, then the
 compressed artifact marked with ` (compressed)`. Transfer clients validate both
 records before network access, compare the raw hash before upload, and verify
 the running raw hash after reboot.
+
+GET /update/info remains public. Upload, sketch download and buzzer settings
+require a bearer token of at least 32 characters. Missing keys disable those
+operations. Use a protected LAN. The running image itself contains the token.
 
 ## Downstream policy
 
