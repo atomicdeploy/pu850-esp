@@ -82,6 +82,7 @@
 #include "LocalLib/FirmwareTransfer.h"
 #include "LocalLib/Sessions.h"
 #include "LocalLib/Authentication.h"
+#include "LocalLib/ReportRange.h"
 #include "LocalLib/Console.h"
 #include "LocalLib/SSDP.h"
 #include "LocalLib/MNDP.h"
@@ -283,70 +284,50 @@ bool Settings_Write()
 	return success;
 }
 
+static AsyncWebServerRequest *paperOwner = nullptr;
+
 void StreamBulkDataAsResponse(AsyncWebServerRequest *request)
 {
+	paperOwner = request;
 	dataTimeOut = millis();
 	eMasterStatus = Busy_;
 	onValueUpdate(ESP_Suffix_Status, eMasterStatus);
 
-	AsyncClient* client = request->client();
+	auto *response = request->beginChunkedResponse("application/octet-stream",
+		[request](uint8_t *buffer, size_t capacity, size_t) -> size_t {
+			if (paperOwner != request) return 0;
+			if (!FinalDataSize) SerialPortReceiveProcess();
+			size_t written = 0;
+			while (GetBulkRemain() > 0 && written < capacity)
+				buffer[written++] = ReadFromBulk();
+			if (written) dataTimeOut = millis();
 
-	AsyncWebServerResponse *response = request->beginChunkedResponse("application/octet-stream", [&](uint8_t *writeBuffer, size_t maxWriteLength, size_t totalWritten) -> size_t {
-		U32 writtenLength = 0;
-
-		if (!BulkDetected)
-		{
-			LogMessageInFile("Cancelling File Receive Operation (terminated = true)");
-
-			Cancel_FileReceiveOperation(true);
-			return writtenLength;
-		}
-
-		while (!writtenLength)
-		{
-			SerialPortReceiveProcess();
-
-			while (GetBulkRemain() > 0 && writtenLength < maxWriteLength)
-				writeBuffer[writtenLength++] = ReadFromBulk();
-
-			if (writtenLength > 0) {
-				dataTimeOut = millis();
-			}
-
-			if (FinalDataSize && BulkTotalRead >= FinalDataSize) {
+			if (FinalDataSize && !BulkOverflow) {
+				if (BulkTotalRead < FinalDataSize) return written ? written : RESPONSE_TRY_AGAIN;
+				paperOwner = nullptr;
 				eOldMasterStatus = 0xff;
 				dataTimeOut = 0;
 				BulkReset(0);
-				return writtenLength;
+				return written;
 			}
-
-			if (BulkOverflow || eProcessState != WaitforBulk_) {
-				LogMessageInFile("Cancelling File Receive Operation (terminated = false)");
-
+			if (BulkOverflow || !BulkDetected || eProcessState != WaitforBulk_ ||
+			    (U32)(millis() - dataTimeOut) >= 2 * validTimeOut_) {
+				paperOwner = nullptr;
+				if (BulkOverflow) ws.textAll("msg:5,overflow");
 				Cancel_FileReceiveOperation(false);
-				return writtenLength;
+				return 0;
 			}
-		}
 
-		return writtenLength;
-	});
+			// Allow the server's own poll callback to resume a delayed UART chunk.
+			return written ? written : RESPONSE_TRY_AGAIN;
+		});
 
-	client->onPoll([&](void *arg, AsyncClient *client) {
-		if (BulkDetected) return;
-
-		LogMessageInFile("Cancelling File Receive Operation (terminated = false)");
-
-		Cancel_FileReceiveOperation(false);
-		if (client->connected()) client->stop();
-	}, NULL);
-
-	request->onDisconnect([&]() {
-		LogMessageInFile("Cancelling File Receive Operation (terminated = true)");
-
+	request->onDisconnect([request]() {
+		if (paperOwner != request) return;
+		paperOwner = nullptr;
 		Cancel_FileReceiveOperation(true);
-		if (BulkOverflow) ws.textAll("msg:5,overflow"); // inform of overflow if `BulkOverflow` was set
 	});
-
+	response->addHeader("Cache-Control", "no-store");
 	request->send(response);
 }
 
@@ -513,102 +494,40 @@ void setup()
 		request->send(200, "text/plain", result != UnDefinedNum_ ? String(result) : "fail");
 	});
 
-	server->on("/receipt", HTTP_GET|HTTP_POST, [&](AsyncWebServerRequest *request) {
-		const bool isTimeout = ((U32)millis() - dataTimeOut) >= 2*validTimeOut_;
+	auto paper = [](AsyncWebServerRequest *request) {
+		const bool timedOut = ((U32)millis() - dataTimeOut) >= 2*validTimeOut_;
+		if (paperOwner || (BulkDetected && !timedOut) || eMasterStatus == Busy_ || eProcessState == WaitforBulk_ ||
+		    eProcessState == WaitforFile_)
+			return request->send(503, "text/plain", "device is busy");
 
-		if ((BulkDetected && !isTimeout) || (eMasterStatus == Busy_ || eProcessState == WaitforBulk_))
-		{
-			request->send(503, "text/plain", request->method() != HTTP_HEAD ? "device is busy" : "");
-			return;
+		U32 result;
+		if (request->url() == "/report") {
+			ReportRange range;
+			if (!range.read(request)) return request->send(400, "text/plain", "invalid range");
+			result = Request_GiveReport(range.from, range.to);
+		} else {
+			uint32_t id;
+			if (!request->hasArg("id") || !paperNumber(request->arg("id"), id))
+				return request->send(400, "text/plain", "invalid id");
+			result = Request_GiveReceipt(id);
 		}
 
-		if (!request->hasArg(F("id")))
-		{
-			request->send(400, "text/plain", "invalid");
-			return;
+		switch (result) {
+			case result_Success:
+			case result_Processing:    return StreamBulkDataAsResponse(request);
+			case result_Not_Found:     return request->send(404, "text/plain", "not found");
+			case result_Reject:
+			case result_Unauthorised:  return request->send(403, "text/plain", "forbidden");
+			case result_NotAcceptable: return request->send(403, "text/plain", "not acceptable");
+			case result_Undefined:     return request->send(503, "text/plain", "device unavailable");
+			default:                   return request->send(500, "text/plain", "fail");
 		}
-
-		const U32 id = request->arg(F("id")).toInt();
-
-		const U8 result = Request_GiveReceipt(id);
-
-		if (result == result_Success || result == result_Processing)
-		{
-			return StreamBulkDataAsResponse(request);
-		}
-
-		switch (result)
-		{
-			case result_Fail:		request->send(500, "text/plain", "fail");		return;
-			case result_Not_Found:		request->send(404, "text/plain", "not found");		return;
-			case result_Unauthorised: 	request->send(403, "text/plain", "forbidden");		return;
-			case result_NotAcceptable:	request->send(403, "text/plain", "not acceptable");	return;
-		}
-
-		if (result == 0xff) {
-			request->send(500, "text/plain", "device unavailable");
-			return;
-		}
-
-		request->send(500, "text/plain", "result: " + String(result));
-	});
-
-	/*
-	server->on("/report", HTTP_GET, [&](AsyncWebServerRequest *request) {
-		// if ( request->hasArg(F("from"))) && request->hasArg(F("to"))) )
-
-		if ( request->hasArg(F("parm")) )
-		{
-			U32 parm = request->arg(F("parm")).toInt();
-
-			U32 result = Request_GiveReport(parm);
-
-			if ( result == result_Success && strlen(BulkBuffer) > 0 )
-			{
-				request->send(200, "text/plain", BulkBuffer );
-			}
-			else
-			{
-				request->send(200, "text/plain", "result: " + String(result));
-			}
-
-			return;
-		}
-		else if ( request->hasArg(F("fromYear"))) && request->hasArg(F("fromMonth"))) && request->hasArg(F("fromDay"))) && request->hasArg(F("toYear"))) && request->hasArg(F("toMonth"))) && request->hasArg(F("toDay")))  )
-		{
-			U16 fromYear = request->arg(F("fromYear"))).toInt();
-			U8 fromMonth = request->arg(F("fromMonth"))).toInt();
-			U8 fromDay = request->arg(F("fromDay"))).toInt();
-			U16 toYear = request->arg(F("toYear"))).toInt();
-			U8 toMonth = request->arg(F("toMonth"))).toInt();
-			U8 toDay = request->arg(F("toDay"))).toInt();
-
-			if ( isValidDate(fromYear, fromMonth, fromDay) && isValidDate(toYear, toMonth, toDay) )
-			{
-
-				if (fromYear > 1000) fromYear = ShamsiU16toU8(fromYear);
-				if (toYear   > 1000) toYear   = ShamsiU16toU8(toYear);
-
-				U32 result = Request_GiveReport(fromYear, fromMonth, fromDay,  toYear, toMonth, toDay);
-
-				if ( result == result_Success && strlen(BulkBuffer) > 0 )
-				{
-					request->send(200, "text/plain", BulkBuffer );
-				}
-				else
-				{
-					request->send(200, "text/plain", "result: " + String(result));
-				}
-
-				return;
-			}
-		}
-
-		request->send(400, "text/plain", "invalid");
-	});
-	*/
+	};
+	server->on(AsyncURIMatcher::exact("/receipt"), HTTP_GET|HTTP_POST, paper);
+	server->on(AsyncURIMatcher::exact("/report"), HTTP_GET|HTTP_POST, paper);
 
 	server->on("/file/cancel", HTTP_GET|HTTP_POST, [&](AsyncWebServerRequest *request) {
+		paperOwner = nullptr;
 		LogMessageInFile("Cancelling File Receive Operation (terminated = true)");
 
 		Cancel_FileReceiveOperation(true);
@@ -616,6 +535,7 @@ void setup()
 	});
 
 	server->on("/file/download", HTTP_HEAD|HTTP_GET|HTTP_POST, [&](AsyncWebServerRequest *request) {
+		if (paperOwner) return request->send(503, "text/plain", "device is busy");
 		if (!request->hasArg(F("filename")))
 		{
 			request->send(400, "text/plain", request->method() != HTTP_HEAD ? "missing `filename` argument" : "");

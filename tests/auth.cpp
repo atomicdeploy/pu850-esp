@@ -1,4 +1,5 @@
 #include "support/AuthFixture.h"
+#include "../LocalLib/ReportRange.h"
 
 using Request = AsyncWebServerRequest;
 
@@ -224,11 +225,47 @@ static void testSessions() {
 	assert(sessions.addSession(a, 7, "test", 20, start) < 0);
 }
 
+static void testReports() {
+	Request request("/report", HTTP_POST);
+	ReportRange range;
+	request.fields = {{"toDay", "30"}, {"fromMonth", "1"}, {"fromYear", "1380"},
+	                  {"toMonth", "12"}, {"toYear", "1507"}, {"fromDay", "1"}};
+	assert(range.read(&request));
+	assert(range.from == 33 && range.to == ((127 << 9) | (12 << 5) | 30));
+
+	auto original = request.fields;
+	for (const char *invalid : {"1379", "1508", "000", "-1", "1400x", "4294967296", ""}) {
+		request.fields[2].data = invalid;
+		assert(!range.read(&request));
+	}
+	request.fields = original;
+	request.fields[0].data = "31";
+	assert(!range.read(&request));
+	request.fields = original;
+	request.fields[3].data = "13";
+	assert(!range.read(&request));
+	request.fields = original;
+	request.fields[2].key = "toYear";
+	assert(!range.read(&request));
+	request.fields = original;
+	request.fields.push_back({"parm", "2162721"});
+	assert(!range.read(&request));
+	request.fields = {{"parm", std::to_string((0xff9eu << 16) | 33), false}};
+	assert(range.read(&request) && range.from == 33 && range.to == 0xff9e);
+	request.fields = {{"parm", std::to_string((33u << 16) | 34)}};
+	assert(!range.read(&request));
+	request.fields = {{"parm", std::to_string((33u << 16) | 33)}};
+	assert(range.read(&request) && range.from == range.to);
+	request.fields = {{"parm", "0"}};
+	assert(!range.read(&request));
+}
+
 int main() {
+	testReports();
 	initAuthentication();
 	testLogin();
 	testRoutes();
 	testSessions();
 	testTransfer();
-	std::puts("PASS PU850 login, authorization, socket revocation and session lifecycle");
+	std::puts("PASS PU850 login, authorization, report dates, socket revocation and session lifecycle");
 }

@@ -463,38 +463,33 @@ bool Request_SendReportParams_ToPU(U8 NormalOrInterim, U8 ReportFormat, U8 Repor
 
 U32 Request_GiveReport(U16 dateFrom, U16 dateTo)
 {
-	if (WaitForSerialProcessing() == NotOK_)
+	if (WaitForBulkDataComplete() == NotOK_ || WaitForSerialProcessing() == NotOK_)
 		return result_Fail;
 
-	timeOut = millis();
-
+	const U32 started = millis();
 	BulkReset(0);
-
 	memset(E_FileName, Null_, sizeof(E_FileName));
 
 	eResponseCode = result_Undefined;
 	eResponsePrefix = ESP_Prefix_Request;
 	eResponseSuffix = ESP_Suffix_Report;
+	SendCommand(ESP_Prefix_Request, ESP_Suffix_Report, ((U32)dateTo << 16) | dateFrom);
 
-	const U32 parm = (U32)(dateTo << 16) | dateFrom;		// Note: date = CompressDate(year, month, day)
-
-	SendCommand(ESP_Prefix_Request, ESP_Suffix_Report, parm);
-
-	while (eResponseCode == result_Undefined && ((U32)(millis() - timeOut) < validTimeOut_))
-	{
+	// A processing acknowledgement can precede the report. Wait for actual
+	// data so that a slow or rejected request never starts an empty HTTP 200.
+	while ((U32)(millis() - started) < validTimeOut_) {
 		SerialPortReceiveProcess();
-
-		if (eResponseCode == result_Not_Found)
+		if (eResponseCode != result_Undefined && eResponseCode != result_Processing &&
+		    eResponseCode != result_Success)
 			return eResponseCode;
-
-		if (BulkIsStarted())
+		if (ePrefix == ESP_Prefix_SendBulk && eSuffix == ESP_Suffix_Bulk_Report && BulkIsStarted()) {
+			BulkDetected = true;
 			return result_Success;
+		}
+		ESP.wdtFeed();
 	}
-
-	if (eResponseCode == result_Undefined && eSuffix == ESP_Suffix_Bulk_Report)
-		return result_Processing;
-
-	return eResponseCode;
+	if (eProcessState == WaitforBulk_) Cancel_FileReceiveOperation(true);
+	return result_Undefined;
 }
 
 bool Request_GivePower()

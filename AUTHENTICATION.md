@@ -92,6 +92,21 @@ table rejects new sign-ins without evicting active clients.
 | 429 | Device-wide login budget of five attempts in one minute exhausted. A successful sign-in resets the budget. |
 | 503 | PU busy, failed verification, or session capacity unavailable |
 
+## Receipts and reports
+
+With an executable operator session, request `POST /receipt?id=123` or
+`POST /report?fromYear=1403&fromMonth=1&fromDay=1&toYear=1403&toMonth=1&toDay=31`.
+Both endpoints also accept GET. Report dates use the PU's Persian calendar
+and cover 1380 through 1507 inclusive. A single unsigned decimal `parm` is
+also accepted for existing PU clients. Its low 16 bits hold the start date
+and its high 16 bits hold the end date. Each date contains a seven-bit year
+offset from 1380, a four-bit month and a five-bit day. The PU decides leap
+days. Reversed, incomplete or mixed ranges return 400 before a UART request.
+
+A successful response streams the PU's binary print data. A missing item
+returns 404 and a busy or unavailable controller returns 503. Check a short
+and multi-chunk report on an indicator configured for graphical reports.
+
 ## Verify
 
 With a C++17 compiler and the ESP8266 Arduino core installed, run
