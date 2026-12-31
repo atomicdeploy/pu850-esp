@@ -351,9 +351,9 @@ exit /b 0
 		echo [93;1mOptions:[0m
 		echo [92;1m  --help[0m                Display this help message
 		echo.
-		echo [92;1m  --debug-tools[0m         Enable ASA debug tools for dumping variables using web server
+		echo [92;1m  --debug-tools[0m         Enable lamp diagnostics
 		echo [92;1m  --debug-on-serial[0m     Prints ESP debug messages on serial
-		echo [92;1m  --shell-on-serial[0m     Enable shell instead of the device UART protocol
+		echo [92;1m  --shell-on-serial[0m     Select the default UART shell
 		echo [92;1m  --product-profile NAME[0m Select rayanlamp identity defaults
 		echo.
 		echo [92;1m  --dump-profile[0m        Dump the Arduino build profile
