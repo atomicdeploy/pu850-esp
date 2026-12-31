@@ -57,8 +57,7 @@ String getSSDPSchema() {
 	schema += F("/</URLBase>\n\t<device>\n\t\t<deviceType>");
 	appendXmlEscaped(schema, FW_UPNP_DEVICE_TYPE);
 	schema += F("</deviceType>\n\t\t<friendlyName>");
-	const String hostname = WiFi.hostname();
-	appendXmlEscaped(schema, hostname.c_str());
+	appendXmlEscaped(schema, FW_PRODUCT_NAME);
 	schema += F("</friendlyName>\n\t\t<manufacturer>");
 	appendXmlEscaped(schema, FW_MANUFACTURER_NAME);
 	schema += F("</manufacturer>\n\t\t<manufacturerURL>");

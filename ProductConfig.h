@@ -34,41 +34,34 @@
 #define FW_PRODUCT_MODEL_NAME "RayanLamp"
 #endif
 #ifndef FW_PRODUCT_MODEL_URL
-#define FW_PRODUCT_MODEL_URL "http://rayanlamp.local/"
+#define FW_PRODUCT_MODEL_URL "http://" FW_PRODUCT_ID ".local/"
 #endif
 #ifndef FW_MANUFACTURER_NAME
 #define FW_MANUFACTURER_NAME "Rayan's Lamp"
 #endif
 #ifndef FW_MANUFACTURER_URL
-#define FW_MANUFACTURER_URL "http://rayanlamp.local/"
+#define FW_MANUFACTURER_URL FW_PRODUCT_MODEL_URL
 #endif
 #ifndef FW_PRESENTATION_URL
-#define FW_PRESENTATION_URL "http://rayanlamp.local/"
+#define FW_PRESENTATION_URL FW_PRODUCT_MODEL_URL
 #endif
 #ifndef FW_HTTP_SERVER_NAME
-#define FW_HTTP_SERVER_NAME "RayanLamp"
+#define FW_HTTP_SERVER_NAME FW_PRODUCT_MODEL_NAME
 #endif
 #ifndef FW_WEBSOCKET_SERVER_ID
 #define FW_WEBSOCKET_SERVER_ID "ESP8266"
 #endif
 #ifndef FW_MNDP_PLATFORM
-#define FW_MNDP_PLATFORM "Rayan's Lamp"
+#define FW_MNDP_PLATFORM FW_MANUFACTURER_NAME
 #endif
 #ifndef FW_MNDP_BOARD
-#define FW_MNDP_BOARD "RayanLamp"
+#define FW_MNDP_BOARD FW_PRODUCT_MODEL_NAME
 #endif
 #ifndef FW_UPNP_DEVICE_TYPE
 #define FW_UPNP_DEVICE_TYPE "urn:schemas-upnp-org:device:BinaryLight:1"
 #endif
 #ifndef FW_PRODUCT_INDEX_TEXT
 #define FW_PRODUCT_INDEX_TEXT FW_PRODUCT_NAME "\n"
-#endif
-
-#ifndef FW_PRODUCT_INDEX_TEXT
-#define FW_PRODUCT_INDEX_TEXT FW_MANUFACTURER_NAME " " FW_PRODUCT_NAME "\n"
-#endif
-#ifndef FW_PRESENTATION_URL
-#define FW_PRESENTATION_URL "/"
 #endif
 
 /*

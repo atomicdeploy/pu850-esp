@@ -55,7 +55,6 @@ struct ShellSession {
 #include "Commands.h"
 
 extern ShellSession SerialShellSession;
-extern ShellSession TelnetShellSession;
 
 void ShellInitialize(
 	ShellSession &session,

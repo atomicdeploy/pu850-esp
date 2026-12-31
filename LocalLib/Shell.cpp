@@ -2,7 +2,6 @@
 #include "Commands.cpp"
 
 ShellSession SerialShellSession = {};
-ShellSession TelnetShellSession = {};
 
 static bool ShellHasFlag(const ShellSession &session, ShellFlag flag)
 {
@@ -722,5 +721,5 @@ bool NumberFromString(const C8 *str, S32 *number)
 void ShellBroadcastLine(const C8 *str)
 {
 	ShellWriteEventLine(SerialShellSession, str);
-	ShellWriteEventLine(TelnetShellSession, str);
+	TelnetBroadcastLine(str);
 }

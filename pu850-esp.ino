@@ -840,6 +840,10 @@ void setup() {
 	NBNS.begin(WiFi.hostname().c_str());
 	LLMNR.begin(WiFi.hostname().c_str());
 	MDNS.addService("http", "tcp", HTTP_Port);
+	MDNS.addServiceTxt("http", "tcp", "name", FW_PRODUCT_NAME);
+	MDNS.addServiceTxt("http", "tcp", "model", FW_PRODUCT_MODEL_NAME);
+	MDNS.addServiceTxt("http", "tcp", "product", FW_PRODUCT_ID);
+	MDNS.addServiceTxt("http", "tcp", "path", "/");
 
 	initSSDP();
 	initUPnPBinaryLight();
@@ -1147,7 +1151,7 @@ void loop() {
 
 	if (AsyncOTA.rebootRequired()) {
 		ws.textAll("rebooting");
-		telnet.disconnectClient();
+		Telnet_End();
 		// Let the asynchronous server flush the exact "ok!" response before
 		// rebooting into the verified image.
 		delay(500);
