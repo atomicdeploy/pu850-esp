@@ -1,197 +1,291 @@
-#include "../ASA0002E.h"
+#include "Authentication.h"
+#include "AccessHeaders.h"
 
-// const static C8* headerKeys[] PROGMEM = {"User-Agent", "Authorization", "Cookie"};
-// size_t headerKeysSize = count_of(headerKeys);
-// server->collectHeaders(headerKeys, headerKeysSize);
+SessionStore sessions(closeSessionClients);
 
+namespace {
+LoginHandler loginHandler;
+AuthenticationMiddleware authMiddleware;
+AuthorizationMiddleware authzMiddleware;
+LoginThrottle loginThrottle;
 
-AsyncMiddlewareFunction complexAuth([](AsyncWebServerRequest* request, ArMiddlewareNext next) {
-	if (!request->authenticate("user", "password")) {
-		return request->requestAuthentication();
-	}
-	request->setAttribute("user", "User");
-	request->setAttribute("role", "staff");
+struct SocketBinding {
+	uint32_t id;
+	uint32_t lease;
+};
+SocketBinding socketBindings[MAX_WS_CLIENTS]{};
 
-	next();
+enum class Permission { Public, Session, Execute, Manage };
 
-	request->getResponse()->addHeader("X-Rate-Limit", "200");
-});
+Permission requiredPermission(AsyncWebServerRequest *request) {
+	const String &path = request->url();
+	const bool read = request->method() == HTTP_GET;
+	if (loginHandler.canHandle(request) ||
+	    (read && (path == "/" || path == "/console" || path == "/info" || path == "/pu" ||
+	              path == "/lang" || path == "/" FW_UPNP_SCHEMA_PATH)) ||
+	    // The upload callback runs before server middleware. Transfer routes
+	    // enforce a distinct, provisioned credential, including every chunk.
+	    path == "/update" || path == "/update/info" || path == "/firmware/download")
+		return Permission::Public;
 
-AsyncAuthorizationMiddleware authz([](AsyncWebServerRequest* request) { return request->getAttribute("role") == "staff"; });
+	if (path == "/auth" || path == "/logout" || path == "/username" ||
+	    path == "/ws" || path == "/power" || path == "/weight/get" ||
+	    path == "/datetime/get" || path == "/datetime/active" || path == "/ntp/get" ||
+	    path == "/wifi/signal" || path == "/wifi/country" || path == "/wifi/status" ||
+	    path == "/page_id" || path == "/is_exec" || path == "/file/cancel" ||
+	    (path == "/weight/display" && read && !request->hasArg("value")))
+		return Permission::Session;
 
-server->on("/auth", HTTP_GET, [&](AsyncWebServerRequest *request) {
-	if (!request->hasHeader(F("Authorization")) && !request->hasHeader(F("Cookie")))
-	{
-		request->send(401, "text/plain", "Unauthorized");
-		return;
-	}
+	if (path == "/action/tare" || path == "/weight/display" || path == "/receipt" ||
+	    path == "/report" || path == "/beep" || path == "/message/send" ||
+	    path == "/file/download" || path == "/page_goto")
+		return Permission::Execute;
 
-	String authToken = "";
-
-	if (!token.reserve(TOKEN_LENGTH))
-	{
-		request->send(503, "text/plain", "memory full");
-		return false;
-	}
-
-	if (authToken.isEmpty())
-	{
-		request->send(400, "text/plain", "Missing token");
-		return;
-	}
-
-	// Check if the session token is present in the request attributes
-	if (!request->hasAttribute("token")) return;
-
-	if (!isValid)
-	{
-		request->send(400, "text/plain", "Bad token format");
-		return;
-	}
-
-	token_bytes = {0};
-
-	request->send(200, "text/plain", convertToHexString(token_bytes, sizeof(token_bytes)) + "\n" + String(result));
-});
-
-server->on("/pass", HTTP_POST, [&](AsyncWebServerRequest *request) {
-	const String pass = request->hasArg(F("pass")) ? request->arg(F("pass")) : "";
-
-	const U8 result = CheckAccessPass_PU(pass.c_str());
-
-	switch (result)
-	{
-		case result_Fail:		request->send(500, "text/plain", "Login Failed");	return;
-		case result_Not_Found:		request->send(404, "text/plain", "User Not Found");	return;
-		case result_Unauthorised: 	request->send(403, "text/plain", "Forbidden");		return;
-	}
-
-	request->send(200, "text/plain", String(result) + "\n" + String(E_AccessLevel));
-});
-
-bool doLogin(AsyncWebServerRequest *request) {
-
-	// Generate a new session token
-	const String token = generateToken();
-
-	// Store the session token in the sessions list
-	const bool success = addSession(token.c_str(), 123, request->client()->remoteIP());
-
-	if (success) {
-		// Send the session token in the response cookies
-		request->addCookie("TOKEN", token.c_str(), 0, "/", "", false, false);
-
-		result = "Login Successful";
-	} else {
-		result = "Cannot create session";
-	}
-
-
-	if (password.isEmpty())
-	{
-		AsyncWebServerResponse *response = request->beginResponse(401, "text/plain", "Unauthorized");
-		response->addHeader("WWW-Authenticate", "Basic realm=\"Login to " + String(WiFi.hostname()) + "\"");
-		request->send(response);
-		return;
-	}
-
-	const String token = getRandomMD5();
-
-	if (token.isEmpty())
-	{
-		request->send(400, "text/plain", "Failure in creating token");
-		return;
-	}
-
-	char token_bytes[TOKEN_LENGTH / 2];
-
-	// memset(token_bytes, Null_, sizeof(token_bytes));
-
-	bool isValid = token.length() == TOKEN_LENGTH && parseHexString(token, token_bytes);
-
-	if (!isValid)
-	{
-		request->send(400, "text/plain", "Bad token generated");
-		return;
-	}
-
-	const U8 accessLevel = 123;
-
-	const bool result = addSession(token_bytes, accessLevel, request->client()->remoteIP());
-
-	if (!result)
-	{
-		request->send(403, "text/plain", "Cannot create session");
-		return;
-	}
-
-	/*
-	// Check if the username and password are valid
-	if (username == "admin" && password == "admin") {
-		request->send(200, "text/plain", "Login Successful");
-		return true;
-	}
-
-	request->send(403, "text/plain", "Forbidden");
-	*/
-
-	request->send(200, "text/plain", String("username=") + username + String("\npassword=") + String(password) + "\n" + String(result) + "\n" + token);
+	// Administrative routes and newly introduced handlers fail closed.
+	return Permission::Manage;
 }
 
-void AuthenticationMiddleware::run(AsyncWebServerRequest *request, ArMiddlewareNext next) {
-	if (AuthenticationHandler::isLoginRequest(request)) {
-		return false;
+void authError(AsyncWebServerRequest *request, int status, const char *reason) {
+	auto *response = request->beginResponse(status, "text/plain", reason);
+	if (status == 401 && (!loginHandler.canHandle(request) || request->hasHeader("Authorization"))) {
+		response->addHeader("WWW-Authenticate", loginHandler.canHandle(request) ?
+			"Basic realm=\"PU850 login\"" : "Bearer realm=\"PU850\"");
 	}
-
-	const bool isAuthenticated = checkSession(request);
-
-	if (!isAuthenticated && requiresAuth(request)) {
-		handleUnauthorised(request);
-
-		return;
-	}
-
-	next();
+	if (status == 429) response->addHeader("Retry-After", "60");
+	request->send(response);
 }
 
-bool AuthenticationMiddleware::requiresAuth(AsyncWebServerRequest *request) {
-	// List of URLs to compare against
-	const static std::vector<String> urls = {F("/beep")};
-
-	// Check if the request URL matches any of the URLs in the list
-	for (const auto& url : urls) {
-		if (request->url().equalsIgnoreCase(url)) {
-			return true;
-		}
+bool validField(const char *text, size_t length) {
+	if (length > FCSTS_) return false;
+	for (size_t i = 0; i < length; ++i) {
+		const uint8_t c = static_cast<uint8_t>(text[i]);
+		if (c < 32 || c == 127) return false; // includes UART delimiters and NUL
 	}
-
-	return false;
-}
-
-String AuthenticationMiddleware::getAuthToken(AsyncWebServerRequest *request) {
-	return "";
-}
-
-bool AuthenticationMiddleware::hasAccess(int sessionId) {
-	// Check if the session ID is valid
-	if (sessionId == -1 || sessionId == UnknownLevel_ || sessionId == NotAccessLevel_)
-		return false;
-
-	// Check if the session ID has the required access level
-	if (sessions[sessionId].accessLevel >= UnDefinedNum_)
-		return false;
-
 	return true;
 }
 
-void AuthenticationMiddleware::handleUnauthorised(AsyncWebServerRequest *request) {
-	AsyncResponseStream *response = request->beginResponseStream("text/html");
-	// request->send(200, "text/plain", "Hello from custom handler!");
-	response->setCode(401);
-	response->print("<!DOCTYPE html><html><head><title>Captive Portal</title></head><body>");
-	response->print("<p>This is out captive portal front page.</p>");
-	response->printf("<p>You were trying to reach: http://%s%s</p>", request->host().c_str(), request->url().c_str());
-	response->printf("<p>Try opening <a href='http://%s'>this link</a> instead</p>", WiFi.softAPIP().toString().c_str());
-	response->print("</body></html>");
+struct Credentials {
+	char username[FCSTS_ + 1]{};
+	char password[FCSTS_ + 1]{};
+
+	bool basic(const String &header) {
+		// At most two PU strings plus the separating colon.
+		constexpr size_t maxEncoded = 4 * ((2 * FCSTS_ + 3) / 3);
+		if (!header.startsWith("Basic ") || header.length() <= 6 ||
+		    header.length() > 6 + maxEncoded || (header.length() - 6) % 4) return false;
+		const char *encoded = header.c_str() + 6;
+		const size_t length = header.length() - 6;
+		size_t padding = 0;
+		for (size_t i = 0; i < length; ++i) {
+			const char c = encoded[i];
+			if (c == '=') {
+				if (++padding > 2) return false;
+			} else if (padding || !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+			                        (c >= '0' && c <= '9') || c == '+' || c == '/')) return false;
+		}
+		char decoded[maxEncoded + 1]{};
+		base64_decodestate state;
+		base64_init_decodestate(&state);
+		const int count = base64_decode_block(encoded, length, decoded, &state);
+		if (count <= 0 || static_cast<size_t>(count) != length / 4 * 3 - padding) return false;
+		const char *separator = static_cast<const char *>(memchr(decoded, ':', count));
+		if (!separator) return false;
+		const size_t userLength = separator - decoded;
+		const size_t passLength = count - userLength - 1;
+		if (!passLength || !validField(decoded, userLength) ||
+		    !validField(separator + 1, passLength)) return false;
+		memcpy(username, decoded, userLength);
+		memcpy(password, separator + 1, passLength);
+		return true;
+	}
+
+	bool parse(AsyncWebServerRequest *request) {
+		if (request->hasHeader("Authorization")) {
+			return request->params() == 0 && request->contentLength() == 0 &&
+			       basic(request->header("Authorization"));
+		}
+		if (request->contentType() != "application/x-www-form-urlencoded" ||
+		    request->contentLength() > 128 || request->params() > 2) return false;
+		bool seenUser = false;
+		for (size_t i = 0; i < request->params(); ++i) {
+			const auto *param = request->getParam(i);
+			if (!param || !param->isPost() || param->isFile()) return false;
+			const String &value = param->value();
+			if (!validField(value.c_str(), value.length())) return false;
+			if (param->name() == "username" && !seenUser) {
+				seenUser = true;
+				memcpy(username, value.c_str(), value.length());
+			} else if (param->name() == (request->url() == "/pass" ? "pass" : "password") &&
+			           !password[0] && value.length()) {
+				memcpy(password, value.c_str(), value.length());
+			} else return false;
+		}
+		return password[0] != 0;
+	}
+};
+
+bool readSessionToken(AsyncWebServerRequest *request, char *bytes) {
+	String token;
+	if (request->hasHeader("Authorization")) {
+		// An explicit header takes precedence, with no fallback if malformed.
+		const String &value = request->header("Authorization");
+		if (!value.startsWith("Bearer ") || value.length() != 7 + TOKEN_LENGTH) return false;
+		token = value.substring(7);
+	} else {
+		const String &cookies = request->header("Cookie");
+		size_t start = 0;
+		while (start < cookies.length()) {
+			const int delimiter = cookies.indexOf(';', start);
+			const size_t end = delimiter < 0 ? cookies.length() : static_cast<size_t>(delimiter);
+			while (start < end && (cookies[start] == ' ' || cookies[start] == '\t')) ++start;
+			if (end - start >= 6 && cookies.startsWith("TOKEN=", start)) {
+				if (end - start != 6 + TOKEN_LENGTH || token.length()) return false;
+				token = cookies.substring(start + 6, end);
+			}
+			start = end + 1;
+		}
+	}
+	return token.length() == TOKEN_LENGTH && parseHexString(token, bytes);
+}
+
+bool refreshOperator() {
+	return eMasterStatus == Ready_ && ReadEPfromPU_Str(ESP_Suffix_UserName) &&
+	       ReadEPfromPU_Num(ESP_Suffix_AccessLevel) &&
+	       ReadEPfromPU_Num(ESP_Suffix_IsExecutable) && eMasterStatus == Ready_;
+}
+
+String sessionJson(const String &token = String()) {
+	String body = "{\"accessLevel\":";
+	body += String(E_AccessLevel);
+	body += ",\"executable\":";
+	body += IsExecutable ? "true" : "false";
+	if (token.length()) body += String(",\"token\":\"") + token + "\"";
+	return body + "}";
+}
+
+void sendSession(AsyncWebServerRequest *request) {
+	request->send(200, "application/json", sessionJson());
+}
+
+void logout(AsyncWebServerRequest *request) {
+	sessions.destroySession(request->getAttribute("session_id", -1L));
+	auto *response = request->beginResponse(204);
+	response->addHeader("Set-Cookie", "TOKEN=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict");
 	request->send(response);
+}
+} // namespace
+
+void LoginHandler::handleRequest(AsyncWebServerRequest *request) {
+	Credentials credentials;
+	if (!credentials.parse(request)) return authError(request, 400, "Invalid login format");
+	if (eMasterStatus != Ready_ || !sessions.limit()) return authError(request, 503, "PU unavailable");
+	if (!loginThrottle.allow(millis())) return authError(request, 429, "Retry later");
+
+	const uint16_t result = CheckAccessPass_PU(credentials.password);
+	if (result == result_Unauthorised || result == result_Not_Found || result == result_Reject)
+		return authError(request, 401, "Invalid credentials");
+	if (result != result_Success) return authError(request, 503, "PU verification unavailable");
+	if (!refreshOperator()) {
+		// The PU may have switched users before the readback failed.
+		SessionCommand(2, 0xff);
+		return authError(request, 503, "PU verification unavailable");
+	}
+	if (!hasAccess(E_AccessLevel) || !*E_UserName || !strcmp(E_UserName, "--"))
+		return authError(request, 403, "No access");
+	if (credentials.username[0] && strcmp(credentials.username, E_UserName))
+		return authError(request, 401, "Invalid credentials");
+
+	char bytes[TOKEN_LENGTH / 2];
+	ESP.random(reinterpret_cast<uint8_t *>(bytes), sizeof(bytes));
+	const String token = convertToHexString(bytes, sizeof(bytes));
+	if (token.length() != TOKEN_LENGTH ||
+	    sessions.addSession(bytes, request->client()->remoteIP(), E_UserName,
+	                        E_AccessLevel, millis()) < 0)
+		return authError(request, 503, "Cannot create session");
+	loginThrottle.success();
+	const bool cookieOnly = request->header("X-PU-Session") == "cookie";
+	auto *response = request->beginResponse(200, "application/json", cookieOnly ? sessionJson() : sessionJson(token));
+	response->addHeader("Set-Cookie", String("TOKEN=") + token + "; Path=/; HttpOnly; SameSite=Strict");
+	request->send(response);
+}
+
+void AuthenticationMiddleware::run(AsyncWebServerRequest *request, ArMiddlewareNext next) {
+	if (request->url() == "/console" && request->method() == HTTP_GET) return next();
+	if (!trustedOrigin(request)) return authError(request, 403, "Origin or headers rejected");
+	if (requiredPermission(request) == Permission::Public) return next();
+	if (request->hasArg("token")) return authError(request, 400, "Use a bearer header or session cookie");
+	char bytes[TOKEN_LENGTH / 2];
+	if (!readSessionToken(request, bytes)) return authError(request, 401, "Login required");
+	const int id = sessions.validateSession(bytes, request->client()->remoteIP(), millis());
+	if (id < 0) return authError(request, 401, "Login required");
+	request->setAttribute("session_id", static_cast<long>(id));
+	request->setAttribute("session_lease", static_cast<long>(sessions[id].lease));
+	next();
+}
+
+void AuthorizationMiddleware::run(AsyncWebServerRequest *request, ArMiddlewareNext next) {
+	const Permission permission = requiredPermission(request);
+	if (permission == Permission::Public) return next();
+
+	// Logout works even while the PU is offline. A file cancellation must
+	// also work during a bulk transfer that holds the serial channel.
+	const bool execute = permission == Permission::Execute || permission == Permission::Manage;
+	if ((execute || request->url() == "/auth" || request->url() == "/username") &&
+	    !refreshOperator()) return authError(request, 503, "PU unavailable");
+
+	const auto lease = static_cast<uint32_t>(request->getAttribute("session_lease", 0L));
+	const PuSession *session = sessions.find(lease, millis());
+	if (!session) return authError(request, 401, "Login required");
+	if ((execute && !IsExecutable) || (permission == Permission::Manage && !isManager(session->accessLevel)))
+		return authError(request, 403, "Forbidden");
+	next();
+}
+
+void initAuthentication() {
+	server->addHandler(&loginHandler);
+	server->on(AsyncURIMatcher::exact("/auth"), HTTP_GET, sendSession);
+	server->on(AsyncURIMatcher::exact("/logout"), HTTP_POST, logout);
+	server->addMiddlewares({&authMiddleware, &authzMiddleware});
+}
+
+bool authorizeTelnetSession(uint32_t lease, bool refresh) {
+	if (refresh && !refreshOperator()) return false;
+	const auto *session = sessions.find(lease, millis());
+	return session && isManager(session->accessLevel) && IsExecutable;
+}
+
+bool bindWebSocketSession(uint32_t id, AsyncWebServerRequest *request) {
+	if (!request || !id) return false;
+	const auto lease = static_cast<uint32_t>(request->getAttribute("session_lease", 0L));
+	if (!sessions.find(lease, millis())) return false;
+	for (auto &binding : socketBindings) {
+		if (!binding.id) {
+			binding = {id, lease};
+			return true;
+		}
+	}
+	return false;
+}
+
+bool validWebSocketSession(uint32_t id) {
+	for (const auto &binding : socketBindings) {
+		if (binding.id == id) return sessions.find(binding.lease, millis()) != nullptr;
+	}
+	return false;
+}
+
+void releaseWebSocketSession(uint32_t id) {
+	for (auto &binding : socketBindings)
+		if (binding.id == id) binding = {};
+}
+
+void closeSessionClients(uint32_t lease) {
+	for (auto &binding : socketBindings) {
+		if (binding.lease == lease) {
+			const uint32_t id = binding.id;
+			binding = {};
+			ws.close(id, 1008, "Session ended");
+		}
+	}
+	closeTelnetSession(lease);
 }

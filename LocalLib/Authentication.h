@@ -1,71 +1,32 @@
 #pragma once
-#include "../ASA0002E.h"
+
+#include "Sessions.h"
 
 class LoginHandler : public AsyncWebHandler {
 public:
-	friend class AuthenticationMiddleware;
-	friend class AuthorizationMiddleware;
-
 	bool canHandle(AsyncWebServerRequest *request) const override {
-		return isLoginRequest(request);
+		return request->isHTTP() && request->method() == HTTP_POST &&
+		       (request->url() == "/login" || request->url() == "/pass");
 	}
 
-	void handleRequest(AsyncWebServerRequest *request) override {
-		return handleLogin(request);
-	}
-
-	static inline bool isLoginRequest(AsyncWebServerRequest *request) {
-		return request->isHTTP() && request->url() == "/login" && request->method() == HTTP_POST;
-	}
-
-	static void handleLogin(AsyncWebServerRequest *request);
-
-	bool isRequestHandlerTrivial() const override final { return false; } // required in order to parse the request body
+	void handleRequest(AsyncWebServerRequest *request) override;
+	bool isRequestHandlerTrivial() const override final { return false; }
 };
 
 class AuthenticationMiddleware : public AsyncMiddleware {
 public:
-	AuthenticationMiddleware() {}
-	virtual ~AuthenticationMiddleware() {}
-
-	friend class LoginHandler;
-	friend class AuthorizationMiddleware;
-
-	void run(AsyncWebServerRequest *request, ArMiddlewareNext next) override {
-		collectCreds(request);
-
-		checkSession(request);
-
-		next();
-        }
-
-	void collectCreds(AsyncWebServerRequest *request);
-
-	int checkSession(AsyncWebServerRequest *request) const;
-
-	static void storeAttribute(AsyncWebServerRequest *request, const char *key, const String value) {
-		if (value.isEmpty()) return;
-
-		request->setAttribute(key, value.c_str());
-	}
+	void run(AsyncWebServerRequest *request, ArMiddlewareNext next) override;
 };
 
 class AuthorizationMiddleware : public AsyncMiddleware {
 public:
-	AuthorizationMiddleware() {}
-	virtual ~AuthorizationMiddleware() {}
-
-	friend class LoginHandler;
-	friend class AuthenticationMiddleware;
-
-	void run(AsyncWebServerRequest *request, ArMiddlewareNext next) override {
-
-		next();
-        }
-
-	bool requiresAuthz(AsyncWebServerRequest *request);
-
-	// static bool hasAccess(int sessionId);
-
-	void handleUnauthorised(AsyncWebServerRequest *request);
+	void run(AsyncWebServerRequest *request, ArMiddlewareNext next) override;
 };
+
+void initAuthentication();
+void closeSessionClients(uint32_t lease);
+void closeTelnetSession(uint32_t lease);
+bool authorizeTelnetSession(uint32_t lease, bool refresh);
+bool bindWebSocketSession(uint32_t id, AsyncWebServerRequest *request);
+bool validWebSocketSession(uint32_t id);
+void releaseWebSocketSession(uint32_t id);

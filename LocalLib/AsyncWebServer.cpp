@@ -4,57 +4,22 @@
 
 inline void handleWebSocketMessage(AsyncWebSocket *server, AsyncWebSocketClient *client, void *arg, uint8_t *data, size_t len)
 {
-	AwsFrameInfo *info = (AwsFrameInfo*)arg;
-
-	// the whole message is in a single frame and we got all of its data
-	if (info->final && info->index == 0 && info->len == len)
-	{
-		if (info->opcode == WS_TEXT) {
-			data[len] = 0;
-			// os_printf("%s\n", (char*)data);
-		} else {
-			// for (size_t i = 0; i < info->len; i++)
-			// {
-			// 	os_printf("%02x ", data[i]);
-			// }
-			// os_printf("\n");
-		}
+	if (!validWebSocketSession(client->id())) {
+		client->close(1008, "Session ended");
+		return;
 	}
-
-	// message is comprised of multiple frames or the frame is split into multiple packets
-	else
-	{
-		if (info->index == 0)
-		{
-			// if(info->num == 0)
-			// 	os_printf("ws[%s][%u] %s-message start\n", server->url(), client->id(), (info->message_opcode == WS_TEXT)?"text":"binary");
-			// os_printf("ws[%s][%u] frame[%u] start[%llu]\n", server->url(), client->id(), info->num, info->len);
-		}
-
-		// os_printf("ws[%s][%u] frame[%u] %s[%llu - %llu]: ", server->url(), client->id(), info->num, (info->message_opcode == WS_TEXT)?"text":"binary", info->index, info->index + len);
-
-		if (info->message_opcode == WS_TEXT) {
-			data[len] = 0;
-			// os_printf("%s\n", (char*)data);
-		} else {
-			// for (size_t i = 0; i < len; i++)
-			// {
-			// 	os_printf("%02x ", data[i]);
-			// }
-			// os_printf("\n");
-		}
-
-		if ((info->index + len) == info->len)
-		{
-			// os_printf("ws[%s][%u] frame[%u] end[%llu]\n", server->url(), client->id(), info->num, info->len);
-			if (info->final)
-			{
-				// os_printf("ws[%s][%u] %s-message end\n", server->url(), client->id(), (info->message_opcode == WS_TEXT)?"text":"binary");
-			}
-		}
+	const auto *info = static_cast<const AwsFrameInfo *>(arg);
+	// Commands are short text frames. Never append a terminator to the
+	// library-owned payload, or treat a fragment as a complete command.
+	char command[64];
+	if (!info || !info->final || info->index || info->len != len ||
+	    info->opcode != WS_TEXT || !len || len >= sizeof(command) || memchr(data, 0, len)) {
+		client->close(1003, "Expected a short text command");
+		return;
 	}
-
-	onWsReceivedCommand(client, reinterpret_cast<const char*>(data));
+	memcpy(command, data, len);
+	command[len] = 0;
+	onWsReceivedCommand(client, command);
 }
 
 inline void onWebSocketEvent(AsyncWebSocket *server, AsyncWebSocketClient *client, AwsEventType type, void *arg, uint8_t *data, size_t len)
@@ -62,11 +27,16 @@ inline void onWebSocketEvent(AsyncWebSocket *server, AsyncWebSocketClient *clien
 	switch (type)
 	{
 		case WS_EVT_CONNECT:
+			if (!bindWebSocketSession(client->id(), static_cast<AsyncWebServerRequest *>(arg))) {
+				client->close(1008, "Login required");
+				return;
+			}
 			os_printf("WebSocket client #%u connected from IP: %s\n", client->id(), client->remoteIP().toString().c_str());
 			client->ping();
 			break;
 
 		case WS_EVT_DISCONNECT:
+			releaseWebSocketSession(client->id());
 			os_printf("WebSocket client #%u disconnected\n", client->id());
 			break;
 
@@ -75,15 +45,8 @@ inline void onWebSocketEvent(AsyncWebSocket *server, AsyncWebSocketClient *clien
 			break;
 
 		case WS_EVT_PING:
-			os_printf("WebSocket [%s] client #%u ping(%u): %s\n", server->url(), client->id(), len, (len)?(char*)data:"");
-			break;
-
 		case WS_EVT_PONG:
-			os_printf("WebSocket [%s] client #%u pong(%u): %s\n", server->url(), client->id(), len, (len)?(char*)data:"");
-			break;
-
 		case WS_EVT_ERROR:
-			os_printf("WebSocket [%s] client #%u error(%u): %s\n", server->url(), client->id(), *((uint16_t*)arg), (char*)data);
 			break;
 	}
 }

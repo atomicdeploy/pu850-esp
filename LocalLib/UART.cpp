@@ -1,5 +1,6 @@
 #include "../ASA0002E.h"
 #include "UART.h"
+#include "AccessPass.h"
 
 // ESP top level functions _____________________________________________________
 
@@ -682,69 +683,6 @@ bool WriteEPtoPU_Str(U8 EndPoint, bool _wait)
 	return eResponseCode == result_Success ? OK_ : NotOK_;
 }
 
-U8   CheckAccessPass_PU(const C8* Str)
-{
-	if (WaitForSerialProcessing() == NotOK_)
-		return result_Fail;
-
-	U8 i = 0;
-
-	eSendByte[i++] = SOH;
-	eSendByte[i++] = ePrefix = ESP_Prefix_GetStr;
-	eSendByte[i++] = eSuffix = ESP_Suffix_AccessPass;
-
-	for (U8 j = 0; j < FCSTS_ ; j++)
-	{
-		eSendByte[i++] = Str[j];
-
-		if (Str[j] == Null_) break;
-	}
-
-	eSendByte[i++] = EOT;
-
-	CommandSize = i;
-
-	Old_AccessLevel = E_AccessLevel;
-	E_AccessLevel = UnknownLevel_;
-
-	timeOut = millis();
-
-	eResponseCode = result_Undefined;
-	eResponsePrefix = ESP_Prefix_GetStr;
-	eResponseSuffix = ESP_Suffix_AccessPass;
-
-	#if defined(ShellOnSerial) || defined(DebugOnSerial)
-	return result_Fail;
-	#endif
-
-	for (i = 0; i < CommandSize; i++)
-	{
-		Serial_Write(eSendByte[i]);
-
-		#ifdef DebugTools
-		WriteToDebugSerialTransmit(eSendByte[i]);
-		#endif
-	}
-
-	while (eResponseCode == result_Undefined && ((U32)(millis() - timeOut) < validTimeOut_))
-	{
-		SerialPortReceiveProcess();
-	}
-
-	if (E_AccessLevel == UnknownLevel_)
-	{
-		if (eResponseCode != result_Success)
-			E_AccessLevel = Old_AccessLevel;
-		else
-		{
-			if (eMasterStatus != Ready_ || !ReadEPfromPU_Num(ESP_Suffix_AccessLevel))
-				return result_Fail;
-		}
-	}
-
-	return eResponseCode;
-}
-
 bool WriteEPtoPU_DateTime()
 {
 	if (WaitForSerialProcessing() == NotOK_)
@@ -916,15 +854,19 @@ bool PushToNumEndPoint(U8 EndPoint, S32 n)
 			case ESP_Suffix_HideWeigh:          E_ShowHideWeight     =       n; onValueUpdate(eSuffix, (U32)n);  break;
 			case ESP_Suffix_IDIndex:            E_IDIndex            =       n; onValueUpdate(eSuffix, (U32)n);  break;
 
-			case ESP_Suffix_AccessLevel:        E_AccessLevel        =   (U8)n; onValueUpdate(eSuffix,  (U8)n);  break;
+			case ESP_Suffix_AccessLevel:
+				E_AccessLevel = hasAccess(n) ? (U8)n : NotAccessLevel_;
+				sessions.reconcile(E_UserName, E_AccessLevel);
+				onValueUpdate(eSuffix, E_AccessLevel);
+				break;
 
 			case ESP_Suffix_Revision:           RevisionMatch        = (FirstByte(ESP_ProtocolRevision_) == n);  break;
 
 			case ESP_Suffix_SerialNumber:       E_SerialNumber       =       n; onValueUpdate(eSuffix, (U32)n);  break;
 
-			// (TODO:) case ESP_Suffix_MaxSessions:        MAX_SESSIONS         =  (U8)n; break;
+			case ESP_Suffix_MaxSessions: s = sessions.setLimit(n); break;
 
-			case ESP_Suffix_IsExecutable:       IsExecutable         = (bool)n; onValueUpdate(eSuffix, (bool)n); break;
+			case ESP_Suffix_IsExecutable:       IsExecutable         = n == 1; onValueUpdate(eSuffix, IsExecutable); break;
 
 			default:
 				#ifdef DebugTools
@@ -937,7 +879,7 @@ bool PushToNumEndPoint(U8 EndPoint, S32 n)
 				break;
 		}
 
-	if (EndPoint == eRequestedEP) eProductReady = true;
+	if (s && EndPoint == eRequestedEP) eProductReady = true;
 
 	return s;
 }
@@ -1022,7 +964,7 @@ S32  PopFromNumEndPoint(U8 EndPoint)
 
 			case ESP_Suffix_AppRunningCount:    return      ws.count();
 
-			case ESP_Suffix_MaxSessions:        return  MAX_SESSIONS; // (TODO)
+			case ESP_Suffix_MaxSessions:        return sessions.limit();
 
 			default:
 				#ifdef DebugTools
@@ -1135,6 +1077,7 @@ bool PushToStrEndPoint(U8 EndPoint, const C8* str)
 		{
 			memset(E_UserName, Null_, sizeof(E_UserName)); // FCSTS_ + 4
 			strncpy(E_UserName, str, FCSTS_ + 3);
+			sessions.reconcile(E_UserName, E_AccessLevel);
 			onValueUpdate(eSuffix, 0);
 			break;
 		}
@@ -1167,7 +1110,7 @@ bool PushToStrEndPoint(U8 EndPoint, const C8* str)
 		}
 	}
 
-	if (EndPoint == eRequestedEP) eProductReady = true;
+	if (s && EndPoint == eRequestedEP) eProductReady = true;
 
 	return s;
 }
@@ -1305,21 +1248,15 @@ void BulkReset(U32 BulkSize)
 	BulkIsBusy();
 }
 
-void WriteBulkTerminator()
-{
-	const U16 BulkPreviousIndex = BulkWriteCounter > 0 ? (BulkWriteCounter - 1) % sizeof(BulkBuffer) : sizeof(BulkBuffer) - 1;
-
-	if (BulkBuffer[BulkPreviousIndex] == Null_)
-		return;
-
-	BulkBuffer[BulkWriteCounter] = Null_;
-}
-
 bool WriteToBulk(C8 ch)
 {
+	if (!BulkBufferSize || !BulkBuffer) {
+		BulkOverflow = true;
+		return false;
+	}
 	const U16 BulkNextIndex = (BulkWriteCounter + 1) % BulkBufferSize;
 
-	if (BulkNextIndex == BulkReadCounter || !BulkBufferSize) {
+	if (BulkNextIndex == BulkReadCounter) {
 		BulkOverflow = true;
 		#ifdef DebugTools
 		onBulkOverflow(ch);
@@ -1840,15 +1777,15 @@ void BulkDataProcessor(U8 echESP)
 				{
 					memset(PopDatStr, Null_, sizeof(PopDatStr));
 
-					WriteBulkTerminator();
-
-					FinalDataSize = BulkWriteStringTo(PopDatStr, sizeof(PopDatStr));
-
-					if (FinalDataSize > FCSTS_ || BulkOverflow)
+					// PopDatStr is already zeroed. Leave room for its terminator
+					// even on overflow and never publish a truncated operator name.
+					FinalDataSize = BulkWriteStringTo(PopDatStr, sizeof(PopDatStr) - 1);
+					if (FinalDataSize > FCSTS_ || BulkOverflow || !BulkBuffer) {
 						ResetReceiveProcess(err_OutOfStringSize);
-					else	ResetReceiveProcess(OK_);
-
-					PushToStrEndPoint(eSuffix, PopDatStr);
+					} else {
+						ResetReceiveProcess(OK_);
+						PushToStrEndPoint(eSuffix, PopDatStr);
+					}
 
 					onBulkDataReceived();
 

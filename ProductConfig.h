@@ -140,9 +140,9 @@
 #endif
 
 /*
- * Optional shared bearer token for OTA upload and firmware download. An empty
- * value preserves existing LAN deployments. Production builds should define it
- * in the ignored ~secrets.h file without committing or logging the token.
+ * A device-specific bearer token enables firmware upload and download.
+ * Leave empty to disable both operations. Configure it only in the ignored
+ * local secrets header, never in compiler arguments or committed source.
  */
 #ifndef FW_OTA_BEARER_TOKEN
 #define FW_OTA_BEARER_TOKEN ""

@@ -16,12 +16,12 @@ void AsyncOtaClass::begin(AsyncWebServer *server) {
 	});
 	*/
 
-	_server->on("/update", HTTP_POST,
+	_server->on(AsyncURIMatcher::exact("/update"), HTTP_POST,
 
 	// on POST request
 	[&](AsyncWebServerRequest *request) {
 		if (!FirmwareTransferHasAuthorization(request)) {
-			if (String(request->getAttribute("ota_auth_rejected", "0")) != "1") {
+			if (!request->hasAttribute("ota_auth_rejected")) {
 				FirmwareTransferAuthorize(request);
 			}
 			return;
