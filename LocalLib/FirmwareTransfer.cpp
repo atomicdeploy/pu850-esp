@@ -186,7 +186,7 @@ void addIdentityHeaders(
 
 bool FirmwareTransferHasAuthorization(AsyncWebServerRequest* request) {
 	const char* configuredToken = FW_OTA_BEARER_TOKEN;
-	if (configuredToken[0] == '\0') return true;
+	if (strlen(configuredToken) < 32) return false;
 
 	const AsyncWebHeader* header = request->getHeader("Authorization");
 	const String expected = String("Bearer ") + configuredToken;

@@ -360,7 +360,6 @@ const DeviceParameter DeviceParameters[] =
 			{
 				if (setLampState(true)) {
 					String_NewLine_ToShell(session, "Lamp is now ON");
-					playMelody(onMelody);
 				}
 
 				return OK_;
@@ -371,7 +370,6 @@ const DeviceParameter DeviceParameters[] =
 
 				if (setLampState(false)) {
 					String_NewLine_ToShell(session, "Lamp is now OFF");
-					playMelody(offMelody);
 				}
 
 
@@ -387,6 +385,17 @@ const DeviceParameter DeviceParameters[] =
 
 // Map of command-function pairs
 const CommandEntry commandMap[] = {
+    {"buzzer", [](ShellSession& session, const C8* args) {
+        if (*args) {
+            if (session.transport != ShellTransport_Serial ||
+                (strcmp(args,"on") && strcmp(args,"off")) ||
+                !configureBuzzer(!strcmp(args,"on"))) {
+                String_NewLine_ToShell(session, "Use UART: buzzer on|off");
+                return;
+            }
+        }
+        String_NewLine_ToShell(session, buzzerEnabled() ? "ON" : "OFF");
+    }},
 	{"echo",    [](ShellSession& session, const C8* args) -> void { String_NewLine_ToShell(session, args); }},
 	// {"strlen",  [](ShellSession& session, const C8* args) -> void { String_Num_NewLine_ToShell(session, "Length = ", strlen(args)); }},
 

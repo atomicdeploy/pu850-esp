@@ -109,8 +109,8 @@
 #endif
 
 /*
- * Optional shared bearer token for OTA upload and firmware download. An empty
- * value preserves existing LAN deployments. Production builds should define it
+ * A bearer token of at least 32 characters enables maintenance routes. Empty
+ * builds disable updates and downloads. Define the device token
  * in the ignored ~secrets.h file without committing or logging the token.
  */
 #ifndef FW_OTA_BEARER_TOKEN

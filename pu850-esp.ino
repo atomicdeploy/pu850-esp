@@ -428,7 +428,36 @@ void WiFi_Setup() {
 	WiFi.setAutoConnect(stationEnabled);
 }
 
+#ifdef BOARD_LAMPCONTROLLER
+#include "LampController.h"
+#else
+#define LAMP_MODE "rayanlamp"
+String lampList() {
+    return String(F("{\"mode\":\"rayanlamp\",\"lamps\":[{\"id\":1,\"name\":\"Main\",\"pin\":5,\"enabled\":true,\"state\":\"")) +
+        (relayState == HIGH ? "ON" : "OFF") + "\"}],\"buzzer\":" + (buzzerEnabled() ? "true}" : "false}");
+}
+#endif
+
 void registerLampRoutes() {
+    server->on("/api/lamps", HTTP_GET, [](AsyncWebServerRequest *request) {
+        request->send(200, "application/json", lampList());
+    });
+    server->on("/api/buzzer", HTTP_GET | HTTP_POST, [](AsyncWebServerRequest *request) {
+        if (request->method() == HTTP_POST) {
+            if (!FirmwareTransferAuthorize(request)) return;
+            const auto *param = request->getParam("enabled", true);
+            if (!param || request->params() != 1 || (param->value() != "0" && param->value() != "1")) {
+                request->send(400, "text/plain", "expected enabled=0 or enabled=1");
+                return;
+            }
+            if (Update.isRunning() || AsyncOTA.rebootRequired() ||
+                !configureBuzzer(param->value() == "1")) {
+                request->send(409, "text/plain", "settings unavailable");
+                return;
+            }
+        }
+        request->send(200, "application/json", buzzerEnabled() ? "{\"enabled\":true}" : "{\"enabled\":false}");
+    });
 	server->on(
 		"/beep",
 		HTTP_GET | HTTP_POST,
@@ -701,11 +730,10 @@ void registerDiagnosticRoutes() {
 		"/update/info",
 		HTTP_GET,
 		[](AsyncWebServerRequest *request) {
-			if (!FirmwareTransferAuthorize(request)) return;
-
 			String response;
 			response.reserve(256);
 			response += "{\"product\":\"" FW_PRODUCT_ID "\",";
+			response += "\"mode\":\"" LAMP_MODE "\",";
 			response += "\"name\":\"" FW_PRODUCT_NAME "\",";
 			response += "\"model\":\"" FW_PRODUCT_MODEL_NAME "\",";
 			response += "\"hash\":\"" + String(ESP.getSketchMD5()) + "\",";
@@ -880,7 +908,10 @@ void setup() {
 	String_ToShell(SerialShellSession, ansi.reset().c_str());
 	ShellNewPrompt(SerialShellSession, false);
 
-	playMelody(startupMelody);
+	lampCue.queue(LampCue::Kind::Startup, millis());
+#ifdef BOARD_LAMPCONTROLLER
+    controllerBegin();
+#endif
 }
 
 void wifi_handle_event_cb(System_Event_t *event) {
@@ -993,7 +1024,7 @@ void onWsReceivedCommand(
 	if (client == nullptr || input == nullptr) return;
 
 	constexpr size_t maximumCommandLength = 64;
-	if (length == 0 || length > maximumCommandLength) {
+	if (length == 0 || length > maximumCommandLength || memchr(input, 0, length)) {
 		client->text("error:command-too-long");
 		return;
 	}
@@ -1057,10 +1088,8 @@ void checkSwitch() {
 			const bool changed = setLampState(relayState == LOW);
 			if (changed && relayState == HIGH) {
 				ShellBroadcastLine("Lamp is now ON");
-				playMelody(onMelody);
 			} else if (changed) {
 				ShellBroadcastLine("Lamp is now OFF");
-				playMelody(offMelody);
 			}
 		}
 	}
@@ -1069,6 +1098,7 @@ void checkSwitch() {
 }
 
 void loop() {
+    serviceBuzzer();
 	checkSwitch();
 
 	const bool updateIdle =
@@ -1077,6 +1107,9 @@ void loop() {
 		updateProgress == 0xff;
 
 	if (updateIdle) {
+#ifdef BOARD_LAMPCONTROLLER
+        controllerService();
+#endif
 		MDNS.update();
 		SSDP_Service();
 		UPnPBinaryLight_Service();
@@ -1103,7 +1136,7 @@ void loop() {
 			ws.printfAll("update:%u%%", updateProgress);
 		}
 
-		if (updateIdle && !mndpRunning) setupMNDP();
+		if (updateIdle && (mndpRunning != (WiFi.status() == WL_CONNECTED))) setupMNDP();
 	}
 
 	if (now - last1sMillis >= 1000) {

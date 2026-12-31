@@ -462,6 +462,15 @@ void ShellExecutePrompt(ShellSession &session)
 		}
 	}
 
+    // A plaintext Telnet client may inspect diagnostics or operate the lamp.
+    // Wi-Fi changes, persistence and reboot remain on the physical UART.
+    if (session.transport == ShellTransport_Telnet &&
+        (!strcasecmp(session.command, "save") || !strcasecmp(session.command, "restore") ||
+         !strcasecmp(session.command, "reboot") || !strcasecmp(session.command, "connect") ||
+         (!strcasecmp(session.command, "set") && strncasecmp(args, "Lamp ", 5)))) {
+        String_NewLine_ToShell(session, "Physical UART required.");
+        return;
+    }
 	for (i = 0; i < count_of(commandMap); ++i) {
 		if (CompStr(commandMap[i].command, session.command) == OK_) {
 			commandMap[i].function(session, args);

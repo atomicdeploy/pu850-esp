@@ -27,10 +27,8 @@ int lastButtonState = HIGH;
 unsigned long lastDebounceTime = 0;
 constexpr unsigned long debounceDelay = 50;
 
-int startupMelody[] = {262, 294, 330};
-int onMelody[] = {330, 349, 392};
-int offMelody[] = {392, 349, 330};
-constexpr size_t melodyLength = 3;
+#include "LocalLib/LampCue.h"
+LampCue lampCue;
 
 constexpr U32 LAMP_SETTINGS_MAGIC = 0x524C414DU; // "RLAM"
 constexpr U16 LAMP_SETTINGS_VERSION = 1;
@@ -67,8 +65,8 @@ struct LampSettings {
 } flashSettings;
 
 static_assert(
-	sizeof(LampSettings) <= 512,
-	"settings unexpectedly exceed the intended EEPROM budget"
+	sizeof(LampSettings) == 240,
+	"deployed Rayan Lamp EEPROM layout changed"
 );
 
 U8 settingsError = 0;
@@ -200,23 +198,33 @@ String stringFromFixedText(const U8 *source, size_t sourceCapacity) {
 	);
 }
 
-void playMelody(const int *melody) {
-	for (size_t index = 0; index < melodyLength; ++index) {
-		tone(buzzerPin, melody[index], 100);
-		delay(100);
-	}
-	noTone(buzzerPin);
+// Reserved bytes were zero in deployed records. Preserve the layout, CRC
+// coverage and default audible feedback across both directions of rollback.
+bool buzzerEnabled() {
+    return flashSettings.reserved[0] != 0xB7 || flashSettings.reserved[1] != 1;
+}
+
+bool configureBuzzer(bool enabled) {
+    if (buzzerEnabled() == enabled) return true;
+    if (settingsError != 0) return false;
+    const LampSettings previous = flashSettings;
+    flashSettings.reserved[0] = enabled ? 0 : 0xB7;
+    flashSettings.reserved[1] = enabled ? 0 : 1;
+    if (Settings_Write()) return true;
+    flashSettings = previous;
+    EEPROM.put(0, previous);
+    return false;
 }
 
 void playBeeps(U8 count) {
-	if (count == 0) count = 1;
-	if (count > 10) count = 10;
+    if (buzzerEnabled()) lampCue.queue(LampCue::Kind::Beep, millis(), count);
+}
 
-	for (U8 index = 0; index < count; ++index) {
-		tone(buzzerPin, 1200, 60);
-		delay(90);
-	}
-	noTone(buzzerPin);
+void serviceBuzzer() {
+    lampCue.service(millis(), buzzerEnabled(), [](uint16_t frequency, uint16_t duration) {
+        if (frequency) tone(buzzerPin, frequency, duration);
+        else noTone(buzzerPin);
+    });
 }
 
 U32 calculateCRC32(const U8 *data, size_t length) {

@@ -148,7 +148,11 @@ void AsyncOtaClass::begin(AsyncWebServer *server) {
 
 		// Start of the request
 		if (!index) {
-			request->setAttribute(OTA_BEGUN, false);
+			if (request->getAttribute(OTA_COMPLETE, false) || _rebootRequired) {
+                sendOTAError(request, 409, "upload already finalized");
+                return;
+            }
+            request->setAttribute(OTA_BEGUN, false);
 			request->setAttribute(OTA_COMPLETE, false);
 			request->setAttribute(OTA_FAILED, false);
 			request->setAttribute(OTA_RESPONSE_SENT, false);
@@ -182,7 +186,7 @@ void AsyncOtaClass::begin(AsyncWebServer *server) {
 				return;
 			}
 
-			if (Update.isRunning()) {
+			if (Update.isRunning() || _rebootRequired || activeOTARequest || request->getAttribute(OTA_COMPLETE, false)) {
 				sendOTAError(
 					request,
 					409,
@@ -191,7 +195,8 @@ void AsyncOtaClass::begin(AsyncWebServer *server) {
 				return;
 			}
 
-			const uint32_t maxSketchSpace = (ESP.getFreeSketchSpace() - 0x1000) & 0xFFFFF000;
+			const uint32_t freeSpace = ESP.getFreeSketchSpace();
+            const uint32_t maxSketchSpace = freeSpace > 4096 ? (freeSpace - 4096) & 0xFFFFF000 : 0;
 			size_t contentLength = 0;
 			if (
 				!parseContentLength(

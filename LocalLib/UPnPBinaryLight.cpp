@@ -2101,6 +2101,7 @@ bool setLampState(bool state) {
 	if (relayState == requested) return false;
 	relayState = requested;
 	digitalWrite(relayPin, relayState);
+	if (buzzerEnabled()) lampCue.queue(state ? LampCue::Kind::On : LampCue::Kind::Off, millis());
 	UPnPBinaryLight_onStateChanged(state);
 	return true;
 }
