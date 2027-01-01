@@ -33,10 +33,10 @@ two-record `firmware.bin.md5` manifest:
   ranges for resumable clients.
 
 An update URL normally looks like `http://device.local/update`. The download
-URL is derived from the same origin unless explicitly overridden. A configured
-bearer token protects metadata, upload, and download requests; prefer each
-client's environment-variable option so a token is not exposed in process
-arguments. Never commit device credentials.
+URL is derived from the same origin unless explicitly overridden. PU850 requires the same active manager session for upload
+and download. Sign in with the operator username and password from this
+client first. Pass the session privately with UPDATE_BEARER_TOKEN and
+remove it from the environment after transfer. See [operator permissions](../AUTHENTICATION.md).
 
 The tools pin a resolved `.local` address for a transfer and allow one fresh
 resolution only after a safe connection failure. They do not blindly replay an

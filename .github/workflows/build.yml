@@ -30,11 +30,11 @@ jobs:
         working-directory: pu850-esp
         run: |
           mkdir -p .vscode
-          cat > .vscode/arduino-cli.yaml << 'EOF'
+          cat > .vscode/arduino-cli.yaml << EOF
           directories:
-            data: ~/.arduino15
-            downloads: ~/.arduino15/staging
-            user: ~/Arduino
+            data: $HOME/.arduino15
+            downloads: $HOME/.arduino15/staging
+            user: $HOME/Arduino
           board_manager:
             additional_urls:
               - https://arduino.esp8266.com/stable/package_esp8266com_index.json
@@ -72,6 +72,10 @@ jobs:
             arduino-cli --config-file .vscode/arduino-cli.yaml lib install "${lib_name}@${lib_version}" || \
               arduino-cli --config-file .vscode/arduino-cli.yaml lib install "${lib_name}"
           done
+
+      - name: Test PU authentication and report ranges
+        working-directory: pu850-esp
+        run: bash tests/run-auth.sh
 
       - name: Build firmware
         working-directory: pu850-esp

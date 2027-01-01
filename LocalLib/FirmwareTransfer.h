@@ -3,13 +3,12 @@
 #include <ESPAsyncWebServer.h>
 
 /**
- * Checks the optional build-time OTA bearer token and sends a 401 response
- * when it is missing or invalid.
+ * Checks the signed-in operator's transfer permission and sends a 401 response on denial.
  */
 bool FirmwareTransferAuthorize(AsyncWebServerRequest* request);
 
 /**
- * Checks the optional OTA bearer token without sending a response.
+ * Checks each upload chunk before any write, even before server middleware runs.
  */
 bool FirmwareTransferHasAuthorization(AsyncWebServerRequest* request);
 

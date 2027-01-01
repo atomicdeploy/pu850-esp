@@ -6,7 +6,7 @@
 
 #include "ASA0002E.ino.globals.h"
 
-#define DebugTools
+// Raw serial diagnostics are available only in explicitly selected debug builds.
 // #define DEBUG_SIZE 8192
 
 // #define ShellOnSerial
@@ -119,54 +119,7 @@ U8 updateProgress = 0xff, lastUpdateProgress = 0xff;
 // Macro to ensure that an int is <= max and >= min
 #define is_between(x, min, max) ((x) >= (min) && (x) <= (max))
 
-// Macro to test if a character is a hexadecimal character (0-9, a-f, A-F)
-#define is_hex_char(c) (is_between(c, '0', '9') || is_between(c, 'a', 'f') || is_between(c, 'A', 'F'))
-
-/**
- * @brief Converts an array of bytes to a string that represents the hexadecimal values.
- *
- * @param hexArray The array of bytes.
- * @param length The length of the array.
- * @return The string representation of the hexadecimal values.
- */
-String convertToHexString(const C8* hexArray, U16 length) {
-	String hexString = "";
-	hexString.reserve(length * 2);
-	for (size_t i = 0; i < length; i++) {
-		if (hexArray[i] < 0x10) hexString += '0';
-		hexString += String(hexArray[i], HEX);
-	}
-	return hexString;
-}
-
-/**
- * @brief Parses a string that contains hexadecimal characters to convert them into a byte array.
- *
- * @param hexString The hexadecimal string to parse.
- * @param output The output byte array where the parsed values will be stored.
- * @return True if the parsing is successful, false otherwise.
- */
-bool parseHexString(const String& hexString, C8* output) {
-	const size_t length = hexString.length();
-
-	if (length % 2 != 0) return false; // invalid hex string length
-
-	char byteValue[3];
-	// byteValue[2] = Null_;
-	memset(byteValue, Null_, sizeof(byteValue));
-
-	for (size_t i = 0; i < length; i += 2) {
-		byteValue[0] = hexString[i];
-		byteValue[1] = hexString[i + 1];
-
-		if (!is_hex_char(byteValue[0]) || !is_hex_char(byteValue[1]))
-			return false;
-
-		output[i / 2] = strtol(byteValue, nullptr, 16);
-	}
-
-	return true;
-}
+#include "LocalLib/Token.h"
 
 /**
  * @brief Reflect (reverse) all 32 bits of a value.
@@ -267,24 +220,6 @@ bool calculateMD5(const U8* data, size_t length, C8* output) {
 	free(_buf);
 
 	return true;
-}
-
-/**
- * @brief Generates a random MD5 hash and returns it as a String.
- * The hash is generated using a random 32-bit number.
- * The MD5 hash is a 32-character hexadecimal number.
- *
- * @return The randomly generated MD5 hash as a String if successful, otherwise an empty String.
- */
-String getRandomMD5() {
-	const U32 r = RANDOM_REG32;
-
-	C8* out = (C8*) malloc(33);
-
-	if (out == NULL || !calculateMD5((U8*)(&r), sizeof(r), out))
-		return "";
-
-	return String(out);
 }
 
 /**

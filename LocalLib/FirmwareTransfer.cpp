@@ -1,4 +1,5 @@
 #include "FirmwareTransfer.h"
+#include "Authentication.h"
 
 #include "../ProductConfig.h"
 
@@ -137,23 +138,6 @@ bool wantsFullFlash(AsyncWebServerRequest* request) {
 	return value == "1" || value == "true" || value == "yes";
 }
 
-bool secureEquals(const String& left, const String& right) {
-	const size_t leftLength = left.length();
-	const size_t rightLength = right.length();
-	const size_t maximumLength = max(leftLength, rightLength);
-	size_t difference = leftLength ^ rightLength;
-
-	for (size_t index = 0; index < maximumLength; ++index) {
-		const uint8_t leftByte =
-			index < leftLength ? static_cast<uint8_t>(left[index]) : 0;
-		const uint8_t rightByte =
-			index < rightLength ? static_cast<uint8_t>(right[index]) : 0;
-		difference |= leftByte ^ rightByte;
-	}
-
-	return difference == 0;
-}
-
 void addIdentityHeaders(
 	AsyncWebServerResponse* response,
 	const String& sketchMd5,
@@ -185,12 +169,7 @@ void addIdentityHeaders(
 } // namespace
 
 bool FirmwareTransferHasAuthorization(AsyncWebServerRequest* request) {
-	const char* configuredToken = FW_OTA_BEARER_TOKEN;
-	if (configuredToken[0] == '\0') return true;
-
-	const AsyncWebHeader* header = request->getHeader("Authorization");
-	const String expected = String("Bearer ") + configuredToken;
-	return header != nullptr && secureEquals(header->value(), expected);
+	return allowsFirmwareTransfer(request);
 }
 
 bool FirmwareTransferAuthorize(AsyncWebServerRequest* request) {
@@ -211,7 +190,7 @@ bool FirmwareTransferAuthorize(AsyncWebServerRequest* request) {
 void RegisterFirmwareTransferRoutes(AsyncWebServer* server) {
 #if FW_ENABLE_FIRMWARE_DOWNLOAD
 	server->on(
-		"/firmware/download",
+		AsyncURIMatcher::exact("/firmware/download"),
 		HTTP_HEAD | HTTP_GET,
 		[](AsyncWebServerRequest* request) {
 			if (!FirmwareTransferAuthorize(request)) return;
@@ -224,6 +203,10 @@ void RegisterFirmwareTransferRoutes(AsyncWebServer* server) {
 			}
 #endif
 
+			if (fullFlash && ESP.getFlashChipSize() != ESP.getFlashChipRealSize()) {
+				sendTransferError(request,409,"Physical flash differs from the configured range");
+				return;
+			}
 			const uint32_t totalSize =
 				fullFlash ? ESP.getFlashChipSize() : ESP.getSketchSize();
 			if (totalSize == 0) {

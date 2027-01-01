@@ -70,8 +70,9 @@ Use one of:
 
 ```console
 node upload.js --bearer TOKEN --immediate firmware.bin
-node upload.js --authorization "Basic BASE64" --immediate firmware.bin
 ```
+
+For PU850, sign in with a manager account at POST /login first. Pass that session token from the same client address. Basic credentials are accepted at login. There is no separate transfer credential.
 
 Environment equivalents are `UPDATE_BEARER_TOKEN` (or `UPDATE_TOKEN`) and
 `UPDATE_AUTHORIZATION`. Tokens and Authorization values are never printed.

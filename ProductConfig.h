@@ -140,15 +140,6 @@
 #endif
 
 /*
- * Optional shared bearer token for OTA upload and firmware download. An empty
- * value preserves existing LAN deployments. Production builds should define it
- * in the ignored ~secrets.h file without committing or logging the token.
- */
-#ifndef FW_OTA_BEARER_TOKEN
-#define FW_OTA_BEARER_TOKEN ""
-#endif
-
-/*
  * Network diagnostics should report topology without disclosing saved Wi-Fi
  * credentials. Legacy deployments may explicitly opt back in at build time.
  */

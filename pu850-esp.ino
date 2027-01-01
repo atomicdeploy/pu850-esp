@@ -82,6 +82,8 @@
 #include "LocalLib/FirmwareTransfer.h"
 #include "LocalLib/Sessions.h"
 #include "LocalLib/Authentication.h"
+#include "LocalLib/ReportRange.h"
+#include "LocalLib/Console.h"
 #include "LocalLib/SSDP.h"
 #include "LocalLib/MNDP.h"
 
@@ -99,6 +101,7 @@
 
 #include "LocalLib/AsyncWebServer.cpp"
 #include "LocalLib/Sessions.cpp"
+#include "LocalLib/Authentication.cpp"
 #include "LocalLib/SSDP.cpp"
 #include "LocalLib/MNDP.cpp"
 
@@ -281,223 +284,54 @@ bool Settings_Write()
 	return success;
 }
 
+static AsyncWebServerRequest *paperOwner = nullptr;
+
 void StreamBulkDataAsResponse(AsyncWebServerRequest *request)
 {
+	paperOwner = request;
 	dataTimeOut = millis();
 	eMasterStatus = Busy_;
 	onValueUpdate(ESP_Suffix_Status, eMasterStatus);
 
-	AsyncClient* client = request->client();
+	auto *response = request->beginChunkedResponse("application/octet-stream",
+		[request](uint8_t *buffer, size_t capacity, size_t) -> size_t {
+			if (paperOwner != request) return 0;
+			if (!FinalDataSize) SerialPortReceiveProcess();
+			size_t written = 0;
+			while (GetBulkRemain() > 0 && written < capacity)
+				buffer[written++] = ReadFromBulk();
+			if (written) dataTimeOut = millis();
 
-	AsyncWebServerResponse *response = request->beginChunkedResponse("application/octet-stream", [&](uint8_t *writeBuffer, size_t maxWriteLength, size_t totalWritten) -> size_t {
-		U32 writtenLength = 0;
-
-		if (!BulkDetected)
-		{
-			LogMessageInFile("Cancelling File Receive Operation (terminated = true)");
-
-			Cancel_FileReceiveOperation(true);
-			return writtenLength;
-		}
-
-		while (!writtenLength)
-		{
-			SerialPortReceiveProcess();
-
-			while (GetBulkRemain() > 0 && writtenLength < maxWriteLength)
-				writeBuffer[writtenLength++] = ReadFromBulk();
-
-			if (writtenLength > 0) {
-				dataTimeOut = millis();
-			}
-
-			if (FinalDataSize && BulkTotalRead >= FinalDataSize) {
+			if (FinalDataSize && !BulkOverflow) {
+				if (BulkTotalRead < FinalDataSize) return written ? written : RESPONSE_TRY_AGAIN;
+				paperOwner = nullptr;
 				eOldMasterStatus = 0xff;
 				dataTimeOut = 0;
 				BulkReset(0);
-				return writtenLength;
+				return written;
 			}
-
-			if (BulkOverflow || eProcessState != WaitforBulk_) {
-				LogMessageInFile("Cancelling File Receive Operation (terminated = false)");
-
+			if (BulkOverflow || !BulkDetected || eProcessState != WaitforBulk_ ||
+			    (U32)(millis() - dataTimeOut) >= 2 * validTimeOut_) {
+				paperOwner = nullptr;
+				if (BulkOverflow) ws.textAll("msg:5,overflow");
 				Cancel_FileReceiveOperation(false);
-				return writtenLength;
+				return 0;
 			}
-		}
 
-		return writtenLength;
-	});
+			// Allow the server's own poll callback to resume a delayed UART chunk.
+			return written ? written : RESPONSE_TRY_AGAIN;
+		});
 
-	client->onPoll([&](void *arg, AsyncClient *client) {
-		if (BulkDetected) return;
-
-		LogMessageInFile("Cancelling File Receive Operation (terminated = false)");
-
-		Cancel_FileReceiveOperation(false);
-		if (client->connected()) client->stop();
-	}, NULL);
-
-	request->onDisconnect([&]() {
-		LogMessageInFile("Cancelling File Receive Operation (terminated = true)");
-
+	request->onDisconnect([request]() {
+		if (paperOwner != request) return;
+		paperOwner = nullptr;
 		Cancel_FileReceiveOperation(true);
-		if (BulkOverflow) ws.textAll("msg:5,overflow"); // inform of overflow if `BulkOverflow` was set
 	});
-
+	response->addHeader("Cache-Control", "no-store");
 	request->send(response);
 }
 
 // ---------------------------------------------------------------
-
-// Add Cross-Origin headers to the response
-AsyncCorsMiddleware cors;
-
-// Called when `/login` route is reached
-LoginHandler loginHandler;
-
-// Collects the extracted username/password and session token credentials
-AuthenticationMiddleware authMiddleware;
-
-// Only allows requests with valid session ids to pass
-AuthorizationMiddleware authzMiddleware;
-
-// Store the username/password and token in the request attributes
-void AuthenticationMiddleware::collectCreds(AsyncWebServerRequest *request) {
-	String username = "", password = "", token = "";
-
-	// Extract credentials from the Authorization request header
-	const AsyncWebHeader* authHeader = request->getHeader(F("Authorization"));
-
-	if (authHeader != nullptr) {
-		const String value = authHeader->value();
-
-		// Extract the username and password
-		if (value.startsWith(F("Basic "))) {
-			const String encodedCredentials = value.substring(6); // Skip "Basic " prefix (6 characters)
-
-			// Decode the base64-encoded credentials
-			base64_decodestate state;
-			base64_init_decodestate(&state);
-			char decodedCredentials[encodedCredentials.length()]; // Adjust the buffer size as needed
-			const int decodedLength = base64_decode_block(encodedCredentials.c_str(), encodedCredentials.length(), decodedCredentials, &state);
-			decodedCredentials[decodedLength] = '\0';
-
-			// Find the colon separator index
-			int colonIndex = -1;
-			for (int i = 0; i < decodedLength; i++) {
-				if (decodedCredentials[i] == ':') {
-					colonIndex = i;
-					break;
-				}
-			}
-
-			if (colonIndex != -1) {
-				username = String(decodedCredentials).substring(0, colonIndex);
-				password = String(decodedCredentials).substring(colonIndex + 1);
-			}
-		}
-
-		// Extract the session token
-		else if (value.startsWith(F("Bearer ")) ){
-			if (value.length() <= 7 + TOKEN_LENGTH)
-			{
-				token = value.substring(7, 7 + TOKEN_LENGTH); // Skip "Bearer " prefix (7 characters)
-			}
-		}
-	}
-
-	// Extract the username and password from the request parameters (only for `/login` route)
-	if (LoginHandler::isLoginRequest(request)) {
-		if (request->hasArg(F("username")))
-			username = request->arg(F("username"));
-
-		if (request->hasArg(F("password")))
-			password = request->arg(F("password"));
-
-//List all parameters
-int params = request->params();
-for(int i=0;i<params;i++){
-  const AsyncWebParameter* p = request->getParam(i);
-  if(p->isFile()){ //p->isPost() is also true
-    Serial.printf("FILE[%s]: %s, size: %u\n", p->name().c_str(), p->value().c_str(), p->size());
-  } else if(p->isPost()){
-    Serial.printf("POST[%s]: %s\n", p->name().c_str(), p->value().c_str());
-  } else {
-    Serial.printf("GET[%s]: %s\n", p->name().c_str(), p->value().c_str());
-  }
-}
-
-//List all parameters (Compatibility)
-int args = request->args();
-for(int i=0;i<args;i++){
-  Serial.printf("ARG[%s]: %s\n", request->argName(i).c_str(), request->arg(i).c_str());
-}
-
-	}
-
-	// Extract the authentication token from the request cookies
-	const AsyncWebHeader* cookiesHeader = request->getHeader(F("Cookie"));
-
-	if (cookiesHeader != nullptr) {
-		const String value = cookiesHeader->value();
-
-		const int tokenIndex = value.indexOf(F("TOKEN="));
-
-		if (tokenIndex != -1)
-		{
-			int endIndex = value.indexOf(';', tokenIndex);
-			if (endIndex == -1) endIndex = value.length();
-
-			int tokenLength = endIndex - (tokenIndex + 6); // 6 is the length of "TOKEN="
-
-			if (tokenLength > 0 && tokenLength <= TOKEN_LENGTH) {
-				token = value.substring(tokenIndex + 6, endIndex);
-			}
-		}
-	}
-
-	// Extract the token from the request query parameters
-	if (request->hasArg(F("token"))) {
-		token = request->arg(F("token"));
-	}
-
-	// Store the extracted credentials in the request attributes
-	storeAttribute(request, "username", username);
-	storeAttribute(request, "password", password);
-	storeAttribute(request, "token", token);
-}
-
-// Check if the session token is valid
-int AuthenticationMiddleware::checkSession(AsyncWebServerRequest *request) const {
-	int sessionId = -1;
-
-	char token_bytes[TOKEN_LENGTH / 2];
-
-	// Extract the session token from the request attributes
-	const String token = String(request->getAttribute("token", ""));
-
-	// Check if the session token is valid
-	if (token.length() == TOKEN_LENGTH && parseHexString(token, token_bytes)) {
-
-		// Check if the session token is present in the sessions list
-		sessionId = validateSession(token_bytes, request->client()->remoteIP());
-
-		storeAttribute(request, "session_id", String(sessionId));
-	}
-
-	return sessionId;
-
-}
-
-// Called when the `/login` route is reached
-void LoginHandler::handleLogin(AsyncWebServerRequest *request) {
-	// Extract the username and password from the request attributes
-	const String username = String(request->getAttribute("username", ""));
-	const String password = String(request->getAttribute("password", ""));
-
-
-}
 
 // ---------------------------------------------------------------
 
@@ -572,7 +406,8 @@ void setup()
 
 	initWebSocket();
 
-	initSessions();
+	initAuthentication();
+	registerConsole(server);
 
 	timeClient.begin();
 
@@ -659,102 +494,40 @@ void setup()
 		request->send(200, "text/plain", result != UnDefinedNum_ ? String(result) : "fail");
 	});
 
-	server->on("/receipt", HTTP_GET|HTTP_POST, [&](AsyncWebServerRequest *request) {
-		const bool isTimeout = ((U32)millis() - dataTimeOut) >= 2*validTimeOut_;
+	auto paper = [](AsyncWebServerRequest *request) {
+		const bool timedOut = ((U32)millis() - dataTimeOut) >= 2*validTimeOut_;
+		if (paperOwner || (BulkDetected && !timedOut) || eMasterStatus == Busy_ || eProcessState == WaitforBulk_ ||
+		    eProcessState == WaitforFile_)
+			return request->send(503, "text/plain", "device is busy");
 
-		if ((BulkDetected && !isTimeout) || (eMasterStatus == Busy_ || eProcessState == WaitforBulk_))
-		{
-			request->send(503, "text/plain", request->method() != HTTP_HEAD ? "device is busy" : "");
-			return;
+		U32 result;
+		if (request->url() == "/report") {
+			ReportRange range;
+			if (!range.read(request)) return request->send(400, "text/plain", "invalid range");
+			result = Request_GiveReport(range.from, range.to);
+		} else {
+			uint32_t id;
+			if (!request->hasArg("id") || !paperNumber(request->arg("id"), id))
+				return request->send(400, "text/plain", "invalid id");
+			result = Request_GiveReceipt(id);
 		}
 
-		if (!request->hasArg(F("id")))
-		{
-			request->send(400, "text/plain", "invalid");
-			return;
+		switch (result) {
+			case result_Success:
+			case result_Processing:    return StreamBulkDataAsResponse(request);
+			case result_Not_Found:     return request->send(404, "text/plain", "not found");
+			case result_Reject:
+			case result_Unauthorised:  return request->send(403, "text/plain", "forbidden");
+			case result_NotAcceptable: return request->send(403, "text/plain", "not acceptable");
+			case result_Undefined:     return request->send(503, "text/plain", "device unavailable");
+			default:                   return request->send(500, "text/plain", "fail");
 		}
-
-		const U32 id = request->arg(F("id")).toInt();
-
-		const U8 result = Request_GiveReceipt(id);
-
-		if (result == result_Success || result == result_Processing)
-		{
-			return StreamBulkDataAsResponse(request);
-		}
-
-		switch (result)
-		{
-			case result_Fail:		request->send(500, "text/plain", "fail");		return;
-			case result_Not_Found:		request->send(404, "text/plain", "not found");		return;
-			case result_Unauthorised: 	request->send(403, "text/plain", "forbidden");		return;
-			case result_NotAcceptable:	request->send(403, "text/plain", "not acceptable");	return;
-		}
-
-		if (result == 0xff) {
-			request->send(500, "text/plain", "device unavailable");
-			return;
-		}
-
-		request->send(500, "text/plain", "result: " + String(result));
-	});
-
-	/*
-	server->on("/report", HTTP_GET, [&](AsyncWebServerRequest *request) {
-		// if ( request->hasArg(F("from"))) && request->hasArg(F("to"))) )
-
-		if ( request->hasArg(F("parm")) )
-		{
-			U32 parm = request->arg(F("parm")).toInt();
-
-			U32 result = Request_GiveReport(parm);
-
-			if ( result == result_Success && strlen(BulkBuffer) > 0 )
-			{
-				request->send(200, "text/plain", BulkBuffer );
-			}
-			else
-			{
-				request->send(200, "text/plain", "result: " + String(result));
-			}
-
-			return;
-		}
-		else if ( request->hasArg(F("fromYear"))) && request->hasArg(F("fromMonth"))) && request->hasArg(F("fromDay"))) && request->hasArg(F("toYear"))) && request->hasArg(F("toMonth"))) && request->hasArg(F("toDay")))  )
-		{
-			U16 fromYear = request->arg(F("fromYear"))).toInt();
-			U8 fromMonth = request->arg(F("fromMonth"))).toInt();
-			U8 fromDay = request->arg(F("fromDay"))).toInt();
-			U16 toYear = request->arg(F("toYear"))).toInt();
-			U8 toMonth = request->arg(F("toMonth"))).toInt();
-			U8 toDay = request->arg(F("toDay"))).toInt();
-
-			if ( isValidDate(fromYear, fromMonth, fromDay) && isValidDate(toYear, toMonth, toDay) )
-			{
-
-				if (fromYear > 1000) fromYear = ShamsiU16toU8(fromYear);
-				if (toYear   > 1000) toYear   = ShamsiU16toU8(toYear);
-
-				U32 result = Request_GiveReport(fromYear, fromMonth, fromDay,  toYear, toMonth, toDay);
-
-				if ( result == result_Success && strlen(BulkBuffer) > 0 )
-				{
-					request->send(200, "text/plain", BulkBuffer );
-				}
-				else
-				{
-					request->send(200, "text/plain", "result: " + String(result));
-				}
-
-				return;
-			}
-		}
-
-		request->send(400, "text/plain", "invalid");
-	});
-	*/
+	};
+	server->on(AsyncURIMatcher::exact("/receipt"), HTTP_GET|HTTP_POST, paper);
+	server->on(AsyncURIMatcher::exact("/report"), HTTP_GET|HTTP_POST, paper);
 
 	server->on("/file/cancel", HTTP_GET|HTTP_POST, [&](AsyncWebServerRequest *request) {
+		paperOwner = nullptr;
 		LogMessageInFile("Cancelling File Receive Operation (terminated = true)");
 
 		Cancel_FileReceiveOperation(true);
@@ -762,6 +535,7 @@ void setup()
 	});
 
 	server->on("/file/download", HTTP_HEAD|HTTP_GET|HTTP_POST, [&](AsyncWebServerRequest *request) {
+		if (paperOwner) return request->send(503, "text/plain", "device is busy");
 		if (!request->hasArg(F("filename")))
 		{
 			request->send(400, "text/plain", request->method() != HTTP_HEAD ? "missing `filename` argument" : "");
@@ -1069,14 +843,6 @@ void setup()
 		request->send(200, "text/plain", "eResponseSuffix = " + String(eResponseSuffix, 16) + "\neResponseCode = " + String(eResponseCode, 16));
 	});
 
-	server->on("/crash", HTTP_GET, [&](AsyncWebServerRequest *request) {
-		// Crash
-		int *p = (int*)0x00000000; *p = 0;
-		// Divide by zero
-		int a = 1, b = 0; a = a / b;
-		// Starve WDT
-		while (1) { }
-	});
 	#endif
 
 	server->on("/datetime/get", HTTP_GET, [&](AsyncWebServerRequest *request) {
@@ -1303,76 +1069,8 @@ void setup()
 		request->send(200, "text/plain", ip.toString());
 	});
 
-	#ifdef DebugTools
-	// server->on("/login", HTTP_POST, [&](AsyncWebServerRequest *request) {
-	// 	LoginHandler::handleLogin(request);
-	// });
-
-	server->on("/auth_dump", HTTP_ANY, [&](AsyncWebServerRequest *request) {
-		String result = "";
-
-		const char* attributes[] = {"username", "password", "token", "session_id"};
-
-		for (const char* attr : attributes) {
-			if (request->hasAttribute(attr)) {
-				result += String(attr) + ": " + String(request->getAttribute(attr)) + "\n";
-			}
-		}
-
-		request->send(200, "text/plain", result);
-	});
-
-	server->on("/sessions_dump", HTTP_ANY, [&](AsyncWebServerRequest *request) {
-		String result = "";
-
-		for (unsigned int i = 0; i < count_of(sessions); i++)
-		{
-			if (sessions[i].accessLevel != UnknownLevel_) {
-				result +=
-					"Token: " + convertToHexString(sessions[i].authToken, sizeof(sessions[i].authToken)) + "\n"
-					"Level: " + String(sessions[i].accessLevel) + "\n"
-					"Is Logged In: " + String(sessions[i].isLoggedIn ? "yes" : "no") + "\n"
-					"Last Active: " + String(sessions[i].lastActive) + "\n"
-					"----\n";
-			}
-		}
-
-		request->send(200, "text/plain", result);
-	});
-
-	server->on("/random", HTTP_GET, [&](AsyncWebServerRequest *request) {
-		char token_bytes[TOKEN_LENGTH / 2];
-
-		// fill token_bytes with random data
-		for (size_t i = 0; i < sizeof(token_bytes);) {
-			// add 4 bytes from RANDOM_REG32 to token_bytes
-			const uint32_t randomValue = ESP.random();
-			memcpy(token_bytes + i, &randomValue, min(sizeof(randomValue), sizeof(token_bytes) - i));
-			i += min(sizeof(randomValue), sizeof(token_bytes) - i);
-		}
-
-		request->send(200, "text/plain", convertToHexString(token_bytes, sizeof(token_bytes)));
-	});
-	#endif
-
 	server->on("/username", HTTP_GET, [&](AsyncWebServerRequest *request) {
-		if (eMasterStatus == Busy_)
-		{
-			request->send(503, "text/plain", "device is busy");
-			return;
-		}
-
-		const bool result = ReadEPfromPU_Str(ESP_Suffix_UserName) && ReadEPfromPU_Num(ESP_Suffix_AccessLevel) && ReadEPfromPU_Num(ESP_Suffix_IsExecutable);
-
-		if (result != OK_)
-		{
-			request->send(400, "text/plain", "fail");
-			return;
-		}
-
 		const bool isUserNameSet = strlen(E_UserName) > 0 && strcmp(E_UserName, "--") != 0;
-
-		// const bool noAccess = !AuthenticationHandler::hasAccess(E_AccessLevel);
 
 		request->send(200, "text/plain", (isUserNameSet ? urlEncode(String(E_UserName)) : "--") + "\n" + String(E_AccessLevel) + "\n" + String(IsExecutable));
 	});
@@ -1551,23 +1249,10 @@ void setup()
 	// SPIFFS.begin();
 	// LittleFS.begin();
 
-	server->addMiddleware(&cors);
-	cors.setOrigin("*");
-	cors.setMethods("GET, POST, OPTIONS");
-	cors.setHeaders("*"); // "Content-Type, Authorization, X-Requested-With"
-	cors.setMaxAge(600);
-
-	DefaultHeaders::Instance().addHeader("Cache-Control", "no-cache");
+	DefaultHeaders::Instance().addHeader("Cache-Control", "no-store");
 	DefaultHeaders::Instance().addHeader("Server", FW_HTTP_SERVER_NAME);
 
-	server->addHandler(&loginHandler);
-	server->addMiddlewares({&authMiddleware, &authzMiddleware});
-
-	// server->catchAllHandler().skipServerMiddlewares();
-
-	auto catchAllHandler = &server->catchAllHandler();
-
-	catchAllHandler->skipServerMiddlewares(); // skip authorization on non-existing routes
+	server->catchAllHandler().skipServerMiddlewares();
 
 	server->begin();
 
@@ -1864,6 +1549,7 @@ void onValueUpdate(U8 Suffix, U32 Value)
 	switch (Suffix)
 	{
 		case ESP_Suffix_Status:
+			if (Value == Booting_) SessionCommand(2, 0xff);
 			lastMasterStatus = Value;
 			ws.printfAll("status:%u", (U8)Value);
 			break;
@@ -2117,6 +1803,7 @@ void ConfirmSettings(U8 save, U8 section)
 
 void loop()
 {
+	sessions.expire(millis());
 
 	if (!initStatus && (eMasterStatus == Ready_ || eMasterStatus == Booting_))
 	{

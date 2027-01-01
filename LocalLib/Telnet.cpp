@@ -10,6 +10,9 @@ static bool telnetCallbacksConfigured = false;
 static bool telnetMdnsPublished = false;
 static bool telnetGreetingPending = false;
 static U16 telnetActivePort = 0;
+static uint32_t telnetLease = 0, telnetStarted = 0;
+static char telnetToken[TOKEN_LENGTH + 1]{};
+static size_t tokenUsed = 0;
 static TelnetInputState telnetInputState = TelnetState_Data;
 static U8 telnetNegotiationCommand = 0;
 
@@ -89,6 +92,9 @@ static void TelnetShellClose(void *)
 
 void TelnetResetParser()
 {
+	telnetLease = 0;
+	tokenUsed = 0;
+	memset(telnetToken, 0, sizeof(telnetToken));
 	telnetInputState = TelnetState_Data;
 	telnetNegotiationCommand = 0;
 }
@@ -105,6 +111,38 @@ static void TelnetSendGreeting()
 	TelnetSendNegotiation(TELNET_WILL, TELNET_OPTION_SGA);
 	TelnetSendNegotiation(TELNET_DO, TELNET_OPTION_SGA);
 
+	telnet.print("Administrator session token: ");
+}
+
+void closeTelnetSession(uint32_t lease) {
+	if (lease && lease == telnetLease) TelnetShellClose(nullptr);
+}
+
+static void TelnetDataByte(U8 ch) {
+	if (!telnet.isConnected()) return;
+	if (telnetLease) {
+		if (!authorizeTelnetSession(telnetLease, ch == KEY_CR || ch == KEY_LF))
+			return TelnetShellClose(nullptr);
+		ShellService(TelnetShellSession, ch);
+		return;
+	}
+	if (ch != KEY_CR && ch != KEY_LF) {
+		if (!is_hex_char(ch) || tokenUsed >= TOKEN_LENGTH) return TelnetShellClose(nullptr);
+		telnetToken[tokenUsed++] = ch;
+		return;
+	}
+
+	IPAddress address;
+	char bytes[TOKEN_LENGTH / 2];
+	const int id = tokenUsed == TOKEN_LENGTH && address.fromString(telnet.getIP()) &&
+	               parseHexString(String(telnetToken), bytes)
+		? sessions.validateSession(bytes, address, millis()) : -1;
+	memset(telnetToken, 0, sizeof(telnetToken));
+	if (id < 0 || !authorizeTelnetSession(sessions[id].lease, true))
+		return TelnetShellClose(nullptr);
+
+	telnetLease = sessions[id].lease;
+	ShellInitialize(TelnetShellSession, ShellTransport_Telnet, TelnetShellWrite, TelnetShellClose);
 	ShellClearScreen(TelnetShellSession);
 	String_ToShell(
 		TelnetShellSession,
@@ -129,12 +167,8 @@ static void TelnetSendGreeting()
 static void onTelnetConnect(String)
 {
 	TelnetResetParser();
-	ShellInitialize(
-		TelnetShellSession,
-		ShellTransport_Telnet,
-		TelnetShellWrite,
-		TelnetShellClose
-	);
+	ShellDisconnect(TelnetShellSession);
+	telnetStarted = millis();
 
 	/*
 	 * ESPTelnet invokes onConnect before it marks the socket connected, then
@@ -175,13 +209,13 @@ void TelnetProcessByte(U8 ch)
 			if (ch == TELNET_IAC)
 				telnetInputState = TelnetState_IAC;
 			else
-				ShellService(TelnetShellSession, ch);
+				TelnetDataByte(ch);
 			break;
 
 		case TelnetState_IAC:
 			switch (ch) {
 				case TELNET_IAC:
-					ShellService(TelnetShellSession, ch);
+					TelnetDataByte(ch);
 					telnetInputState = TelnetState_Data;
 					break;
 
@@ -302,6 +336,8 @@ void Telnet_Service()
 		return;
 	}
 
+	if (telnet.isConnected() && ((!telnetLease && (uint32_t)(millis() - telnetStarted) >= 30000) ||
+	    (telnetLease && !IsExecutable))) TelnetShellClose(nullptr);
 	telnet.loop();
 	TelnetSendGreeting();
 }

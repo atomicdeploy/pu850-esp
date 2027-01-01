@@ -53,7 +53,7 @@ U32 E_RSSI;
 U8 E_ShowHideWeight;
 U32 E_IDIndex = 0;
 U32 E_SerialNumber = UnDefinedNum_;
-U8 E_AccessLevel = UnknownLevel_, Old_AccessLevel = UnknownLevel_;
+U8 E_AccessLevel = UnknownLevel_;
 
 C8 E_SystemLanguage = result_Undefined;
 C8 E_MainVersion[FCSTS_ + 1] = {Null_}; // PU main version
@@ -206,7 +206,6 @@ void BulkReset(U32 BulkSize);
 S32 GetBulkRemain();
 C8 ReadFromBulk();
 bool WriteToBulk(C8 ch);
-void WriteBulkTerminator();
 U8 BulkWriteStringTo(C8* Str, U16 Size);
 
 // void onBulkOverflow(C8 ch);

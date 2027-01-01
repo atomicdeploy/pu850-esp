@@ -9,8 +9,8 @@ profiles:
       - ESP_EEPROM (2.2.1)
       - ESP Telnet (2.3.0)
       - ESP Async TCP (2.0.0)
-      - ESP Async WebServer (3.9.6)
+      - ESP Async WebServer (3.12.1)
       - NTPClient (3.2.1)
       - ArduinoJson (7.4.3)
-      - Arduino_JSON (0.2.0)
+      - Arduino_JSON (0.2.2)
       - dir: LocalLib
