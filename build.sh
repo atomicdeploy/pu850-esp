@@ -284,7 +284,7 @@ parseArgs() {
 [ "${PRODUCT_PROFILE}" = "pu850" ] && build_flags="${build_flags} -DFW_PRODUCT_PROFILE=1"
 [ "${PRODUCT_PROFILE}" = "rayanlamp" ] && build_flags="${build_flags} -DFW_PRODUCT_PROFILE=2"
 if [[ "${EXTRA_BUILD_FLAGS:-}" == *FW_OTA_BEARER_TOKEN* ]]; then
-	displayError "Do not pass FW_OTA_BEARER_TOKEN in EXTRA_BUILD_FLAGS; use ignored ~secrets.h."
+	displayError "FW_OTA_BEARER_TOKEN is retired. Use the current manager session at transfer time."
 	exit 1
 fi
 [ -n "${EXTRA_BUILD_FLAGS:-}" ] && build_flags="${build_flags} ${EXTRA_BUILD_FLAGS}"

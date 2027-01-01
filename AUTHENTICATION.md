@@ -10,19 +10,12 @@ these ports to the Internet or use them across untrusted networks.
 1. Confirm the attached PU is ready, uses the matching UART protocol and has
    an operator with a private password. Serial-shell and serial-debug builds
    take over the PU UART, so they cannot issue web sessions.
-2. If OTA or firmware download is required, copy `~secrets.h.example` to
-   the ignored `~secrets.h`. Set `FW_OTA_BEARER_TOKEN` to a unique random
-   value, such as 32 random bytes encoded in hex. Supply the same value to
-   the transfer client through its private environment, for example
-   `UPDATE_BEARER_TOKEN` for the Node tool. Keep the binary private too.
-   It contains the provisioned credential.
-3. **An empty transfer credential disables both upload and download.** A
-   device installed without a token will need physical access to install a
-   token-bearing build. Verify the recovery path before installation.
-   `GET /update/info` remains readable when unset and reports a null download
-   URL. When configured, metadata and transfers require this independent
-   bearer credential. A PU session never grants transfer access. Full flash
-   remains opt-in via `FW_ENABLE_FULL_FLASH_DOWNLOAD=1`.
+2. Firmware upload and download use a current manager session on the same client address.
+   Authenticate at POST /login using the operator account, then pass the returned token to
+   the uploader using UPDATE_BEARER_TOKEN in its private environment. The browser can
+   use the same BoardSession cookie. A separate firmware key is no longer accepted.
+3. Full flash still requires FW_ENABLE_FULL_FLASH_DOWNLOAD=1 and matching physical
+   and configured capacity. GET /update/info still supplies application metadata.
 4. Update every client before rollout. The previous unauthenticated control
    and WebSocket requests now return 401. The browser demo now opens
    `/console` on the indicator and no longer connects directly from a local
@@ -45,8 +38,9 @@ credentials in URLs.
 A successful login returns 200 with a JSON object containing `token` (32 hex
 characters), `accessLevel` (integer) and `executable` (boolean). Keep the
 token in memory and send `Authorization: Bearer <token>` on every protected
-request and the `/ws` handshake. An explicit Authorization header takes
-precedence over the cookie. Invalid headers never fall back to cookies.
+request and the `/ws` handshake. The first valid credential wins. The server checks Authorization Bearer, X-Session-Key,
+X-Access-Key, X-Auth-Token, BoardSession and the earlier TOKEN cookie. A stale
+value does not mask a valid one in a later transport. No credentials in URLs.
 
 - `GET /auth` refreshes the session and returns the current level and
   execution flag without returning the token.
@@ -63,7 +57,7 @@ precedence over the cookie. Invalid headers never fall back to cookies.
 | Bootstrap | GET on `/`, `/console`, `/info`, `/pu`, `/lang` and the UPnP schema |
 | Operator session | Status, socket, power, weight reads, read-only display state, time and Wi-Fi status, page ID, execution status and file cancellation |
 | Operator plus current execution permission | Tare, display changes, receipts, reports, beep, messages, file downloads and page navigation |
-| Administrator, remote manager or designer plus execution permission | Configuration, time and language writes, reset, reboot, optional diagnostics, Telnet and otherwise unclassified handlers |
+| Administrator, remote manager or designer plus execution permission | Configuration, time and language writes, reset, reboot, optional diagnostics, Telnet, firmware transfers and otherwise unclassified handlers |
 
 Operator levels 1 through 27 are valid. Management is restricted to levels
 21, 26 and 27. The PU remains authoritative and may reject an operation
@@ -118,5 +112,5 @@ and PU replies are simulated.
 
 For hardware acceptance, verify a rejected and successful login, a read-only
 operator, permission change, file transfer, WebSocket revocation, Telnet
-logout and the provisioned transfer client on a test indicator. A host test
+logout and the session-based transfer client on a test indicator. A host test
 cannot verify the PU's electrical connection or actual UART responses.

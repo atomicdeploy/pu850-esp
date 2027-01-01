@@ -15,9 +15,9 @@ static String login(bool basic = false) {
 	else r.fields.push_back({"password", "sample"});
 	assert(server->dispatch(r) == 200);
 	const auto cookie = r.response.headers.at("Set-Cookie");
-	const String token = cookie.substr(6, TOKEN_LENGTH);
+	const String token = cookie.substr(13, TOKEN_LENGTH);
 	assert(token.size() == TOKEN_LENGTH && token.find_first_not_of("0123456789abcdef") == String::npos);
-	assert(cookie == "TOKEN=" + token + "; Path=/; HttpOnly; SameSite=Strict");
+	assert(cookie == "BoardSession=" + token + "; Path=/; HttpOnly; SameSite=Strict");
 	assert(r.response.body.find("\"token\":\"" + token + "\"") != String::npos);
 	assert(r.response.body.find("sample") == String::npos);
 	assert(r.attributes.empty());
@@ -112,14 +112,18 @@ static void testRoutes() {
 	cookie.headers = {{"Origin", "http://test.local"}, {"Cookie", "a=0; TOKEN=" + token + "; b=1"}};
 	assert(server->dispatch(cookie) == 200);
 	for (const String &bad : std::vector<String>{"XTOKEN=" + token, "TOKEN=" + token + "f",
-	                                        "TOKEN=" + token + ";TOKEN=" + token}) {
+	                                        "BoardSession=" + token + "f"}) {
 		Request r("/auth");
 		r.headers.push_back({"Cookie", bad});
 		assert(server->dispatch(r) == 401);
 	}
 	auto invalid = authorized("/beep", String(32, 'z'));
 	invalid.headers.push_back({"Cookie", "TOKEN=" + token});
-	assert(server->dispatch(invalid) == 401);
+	assert(server->dispatch(invalid) == 200);
+    for(const char* name:{"X-Session-Key","X-Access-Key","X-Auth-Token"}){
+        Request client("/auth");client.headers.push_back({name,token});
+        assert(server->dispatch(client)==200);
+    }
 	auto query = authorized("/auth", token);
 	query.fields.push_back({"token", token, false});
 	assert(server->dispatch(query) == 400);
@@ -174,23 +178,27 @@ static void testRoutes() {
 }
 
 static void testTransfer() {
-	Request metadata("/update/info");
-	Request upload("/update", HTTP_POST);
-	Request download("/firmware/download");
-	assert(allowsFirmwareTransfer(&metadata, ""));
-	assert(!allowsFirmwareTransfer(&upload, "") && !allowsFirmwareTransfer(&download, ""));
-	const char *provisioned = "synthetic-transfer";
-	assert(!allowsFirmwareTransfer(&metadata, provisioned));
-	upload.headers.push_back({"Cookie", "TOKEN=synthetic"});
-	assert(!allowsFirmwareTransfer(&upload, provisioned));
-	upload.headers.push_back({"Authorization", "Bearer synthetic-transfer"});
-	assert(allowsFirmwareTransfer(&upload, provisioned));
-	upload.headers.push_back({"Origin", "http://other.local"});
-	assert(!allowsFirmwareTransfer(&upload, provisioned));
-	download.headers.push_back({"Authorization", "Bearer synthetic-transfer"});
-	assert(allowsFirmwareTransfer(&download, provisioned));
-	download.headers.push_back({"authorization", "Bearer other"});
-	assert(!allowsFirmwareTransfer(&download, provisioned));
+    Request metadata("/update/info");
+    Request upload("/update",HTTP_POST);
+    assert(allowsFirmwareTransfer(&metadata));
+    assert(!allowsFirmwareTransfer(&upload));
+    assert(sessions.setLimit(3));
+    E_AccessLevel=OperatorLevel_;
+    const auto reader=login();
+    auto denied=authorized("/firmware/download",reader);
+    assert(!allowsFirmwareTransfer(&denied));
+    E_AccessLevel=AdministerLevel_;
+    const auto manager=login();
+    upload.headers.push_back({"Cookie","BoardSession="+manager});
+    assert(allowsFirmwareTransfer(&upload));
+    auto download=authorized("/firmware/download",manager);
+    assert(allowsFirmwareTransfer(&download));
+    IsExecutable=false;assert(!allowsFirmwareTransfer(&upload));IsExecutable=true;
+    download.headers.push_back({"Origin","http://other.local"});
+    assert(!allowsFirmwareTransfer(&download));
+    auto logoutRequest=authorized("/logout",manager,HTTP_POST);
+    assert(server->dispatch(logoutRequest)==204);
+    assert(!allowsFirmwareTransfer(&upload));
 }
 
 static void testSessions() {

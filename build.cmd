@@ -227,7 +227,7 @@ call :elapsedTime %startTime% %endTime%
 exit /b 0
 
 :rejectSecretFlag
-	call :displayError "Do not pass FW_OTA_BEARER_TOKEN in EXTRA_BUILD_FLAGS; use ignored ~secrets.h."
+	call :displayError "FW_OTA_BEARER_TOKEN is retired. Use the current manager session at transfer time."
 exit /b 1
 
 :ensureCommandExists

@@ -1,5 +1,5 @@
 #include "FirmwareTransfer.h"
-#include "AccessHeaders.h"
+#include "Authentication.h"
 
 #include "../ProductConfig.h"
 
@@ -169,7 +169,7 @@ void addIdentityHeaders(
 } // namespace
 
 bool FirmwareTransferHasAuthorization(AsyncWebServerRequest* request) {
-	return allowsFirmwareTransfer(request, FW_OTA_BEARER_TOKEN);
+	return allowsFirmwareTransfer(request);
 }
 
 bool FirmwareTransferAuthorize(AsyncWebServerRequest* request) {
@@ -203,6 +203,10 @@ void RegisterFirmwareTransferRoutes(AsyncWebServer* server) {
 			}
 #endif
 
+			if (fullFlash && ESP.getFlashChipSize() != ESP.getFlashChipRealSize()) {
+				sendTransferError(request,409,"Physical flash differs from the configured range");
+				return;
+			}
 			const uint32_t totalSize =
 				fullFlash ? ESP.getFlashChipSize() : ESP.getSketchSize();
 			if (totalSize == 0) {

@@ -140,15 +140,6 @@
 #endif
 
 /*
- * A device-specific bearer token enables firmware upload and download.
- * Leave empty to disable both operations. Configure it only in the ignored
- * local secrets header, never in compiler arguments or committed source.
- */
-#ifndef FW_OTA_BEARER_TOKEN
-#define FW_OTA_BEARER_TOKEN ""
-#endif
-
-/*
  * Network diagnostics should report topology without disclosing saved Wi-Fi
  * credentials. Legacy deployments may explicitly opt back in at build time.
  */

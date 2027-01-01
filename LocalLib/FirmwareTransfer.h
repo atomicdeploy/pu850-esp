@@ -3,7 +3,7 @@
 #include <ESPAsyncWebServer.h>
 
 /**
- * Checks the independent transfer policy and sends a 401 response on denial.
+ * Checks the signed-in operator's transfer permission and sends a 401 response on denial.
  */
 bool FirmwareTransferAuthorize(AsyncWebServerRequest* request);
 

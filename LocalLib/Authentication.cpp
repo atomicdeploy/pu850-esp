@@ -24,7 +24,7 @@ Permission requiredPermission(AsyncWebServerRequest *request) {
 	    (read && (path == "/" || path == "/console" || path == "/info" || path == "/pu" ||
 	              path == "/lang" || path == "/" FW_UPNP_SCHEMA_PATH)) ||
 	    // The upload callback runs before server middleware. Transfer routes
-	    // enforce a distinct, provisioned credential, including every chunk.
+	    // validate the same manager session themselves on every chunk.
 	    path == "/update" || path == "/update/info" || path == "/firmware/download")
 		return Permission::Public;
 
@@ -124,28 +124,40 @@ struct Credentials {
 	}
 };
 
-bool readSessionToken(AsyncWebServerRequest *request, char *bytes) {
-	String token;
-	if (request->hasHeader("Authorization")) {
-		// An explicit header takes precedence, with no fallback if malformed.
-		const String &value = request->header("Authorization");
-		if (!value.startsWith("Bearer ") || value.length() != 7 + TOKEN_LENGTH) return false;
-		token = value.substring(7);
-	} else {
-		const String &cookies = request->header("Cookie");
-		size_t start = 0;
-		while (start < cookies.length()) {
-			const int delimiter = cookies.indexOf(';', start);
-			const size_t end = delimiter < 0 ? cookies.length() : static_cast<size_t>(delimiter);
-			while (start < end && (cookies[start] == ' ' || cookies[start] == '\t')) ++start;
-			if (end - start >= 6 && cookies.startsWith("TOKEN=", start)) {
-				if (end - start != 6 + TOKEN_LENGTH || token.length()) return false;
-				token = cookies.substring(start + 6, end);
+// Use the first valid transport. A stale browser cookie or expired token
+// must not discard an independently valid credential on the same request.
+int resolveSession(AsyncWebServerRequest *request) {
+	auto lookup=[&](const String& value){
+		char bytes[TOKEN_LENGTH / 2];
+		if(value.length()!=TOKEN_LENGTH || !parseHexString(value,bytes))return -1;
+		return int(sessions.validateSession(bytes,request->client()->remoteIP(),millis()));
+	};
+	const String& auth=request->header("Authorization");
+	if(auth.startsWith("Bearer ")){
+		const int match=lookup(auth.substring(7));
+		if(match>=0)return match;
+	}
+	for(const char* alias:{"X-Session-Key","X-Access-Key","X-Auth-Token"}){
+		if(!request->hasHeader(alias))continue;
+		const int match=lookup(request->header(alias));
+		if(match>=0)return match;
+	}
+	const String& cookies=request->header("Cookie");
+	for(const char* name:{"BoardSession=","TOKEN="}){
+		const size_t n=strlen(name);
+		size_t start=0;
+		while(start<cookies.length()){
+			const int sep=cookies.indexOf(';',start);
+			const size_t end=sep<0?cookies.length():size_t(sep);
+			while(start<end && (cookies[start]==' ' || cookies[start]=='\t'))++start;
+			if(end-start==n+TOKEN_LENGTH && cookies.startsWith(name,start)){
+				const int match=lookup(cookies.substring(start+n,end));
+				if(match>=0)return match;
 			}
-			start = end + 1;
+			start=end+1;
 		}
 	}
-	return token.length() == TOKEN_LENGTH && parseHexString(token, bytes);
+	return -1;
 }
 
 bool refreshOperator() {
@@ -170,7 +182,7 @@ void sendSession(AsyncWebServerRequest *request) {
 void logout(AsyncWebServerRequest *request) {
 	sessions.destroySession(request->getAttribute("session_id", -1L));
 	auto *response = request->beginResponse(204);
-	response->addHeader("Set-Cookie", "TOKEN=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict");
+	response->addHeader("Set-Cookie", "BoardSession=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict");
 	request->send(response);
 }
 } // namespace
@@ -205,7 +217,7 @@ void LoginHandler::handleRequest(AsyncWebServerRequest *request) {
 	loginThrottle.success();
 	const bool cookieOnly = request->header("X-PU-Session") == "cookie";
 	auto *response = request->beginResponse(200, "application/json", cookieOnly ? sessionJson() : sessionJson(token));
-	response->addHeader("Set-Cookie", String("TOKEN=") + token + "; Path=/; HttpOnly; SameSite=Strict");
+	response->addHeader("Set-Cookie", String("BoardSession=") + token + "; Path=/; HttpOnly; SameSite=Strict");
 	request->send(response);
 }
 
@@ -214,9 +226,7 @@ void AuthenticationMiddleware::run(AsyncWebServerRequest *request, ArMiddlewareN
 	if (!trustedOrigin(request)) return authError(request, 403, "Origin or headers rejected");
 	if (requiredPermission(request) == Permission::Public) return next();
 	if (request->hasArg("token")) return authError(request, 400, "Use a bearer header or session cookie");
-	char bytes[TOKEN_LENGTH / 2];
-	if (!readSessionToken(request, bytes)) return authError(request, 401, "Login required");
-	const int id = sessions.validateSession(bytes, request->client()->remoteIP(), millis());
+	const int id = resolveSession(request);
 	if (id < 0) return authError(request, 401, "Login required");
 	request->setAttribute("session_id", static_cast<long>(id));
 	request->setAttribute("session_lease", static_cast<long>(sessions[id].lease));
@@ -246,6 +256,22 @@ void initAuthentication() {
 	server->on(AsyncURIMatcher::exact("/auth"), HTTP_GET, sendSession);
 	server->on(AsyncURIMatcher::exact("/logout"), HTTP_POST, logout);
 	server->addMiddlewares({&authMiddleware, &authzMiddleware});
+}
+
+// Upload callbacks precede the normal middleware. Bind the first validated
+// manager lease to the request, then check session validity on each chunk.
+bool allowsFirmwareTransfer(AsyncWebServerRequest* request) {
+	if (!request || !request->client() || !trustedOrigin(request)) return false;
+	if(request->method()==HTTP_GET && request->url()=="/update/info")return true;
+	const auto prior=static_cast<uint32_t>(request->getAttribute("transfer_lease",0L));
+	const int id=resolveSession(request);
+	if(id<0)return false;
+	const uint32_t lease=sessions[id].lease;
+	if(!lease || (prior && prior!=lease) || (!prior && !refreshOperator()))return false;
+	const auto* session=sessions.find(lease,millis());
+	if(!session || !isManager(session->accessLevel) || !IsExecutable)return false;
+	if(!prior)request->setAttribute("transfer_lease",static_cast<long>(lease));
+	return true;
 }
 
 bool authorizeTelnetSession(uint32_t lease, bool refresh) {

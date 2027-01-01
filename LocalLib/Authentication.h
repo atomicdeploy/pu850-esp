@@ -24,6 +24,7 @@ public:
 };
 
 void initAuthentication();
+bool allowsFirmwareTransfer(AsyncWebServerRequest* request);
 void closeSessionClients(uint32_t lease);
 void closeTelnetSession(uint32_t lease);
 bool authorizeTelnetSession(uint32_t lease, bool refresh);

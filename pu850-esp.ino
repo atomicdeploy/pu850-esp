@@ -1200,7 +1200,7 @@ void setup()
 		response += "\"size\":" + String(ESP.getSketchSize()) + ",";
 		response += "\"free\":" + String(ESP.getFreeSketchSpace()) + ",";
 #if FW_ENABLE_FIRMWARE_DOWNLOAD
-		response += FW_OTA_BEARER_TOKEN[0] ? "\"download\":\"/firmware/download\"," : "\"download\":null,";
+		response += "\"download\":\"/firmware/download\",";
 #else
 		response += "\"download\":null,";
 #endif
